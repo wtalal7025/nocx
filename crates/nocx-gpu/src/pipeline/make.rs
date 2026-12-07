@@ -1359,6 +1359,11 @@ fn next() -> Arc<Pending> {
 /// 83,579 listed pipelines anew in 253 s.
 fn worker_count() -> usize {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let default_workers = if logical <= 12 {
+        (logical / 2).clamp(2, 6)
+    } else {
+        (logical * 3 / 4).clamp(2, 24)
+    };
     let env_val = std::env::var("NOCX_PRELOAD_THREADS")
         .or_else(|_| std::env::var("NOCX_PRELOAD_CPU"))
         .ok();
@@ -1367,8 +1372,8 @@ fn worker_count() -> usize {
         Some("medium" | "med") => (logical / 2).max(2),
         Some("high") => (logical * 3 / 4).clamp(2, 24),
         Some("max" | "full") => logical.clamp(2, 32),
-        Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)).unwrap_or((logical * 3 / 4).clamp(2, 24)),
-        None => (logical * 3 / 4).clamp(2, 24),
+        Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)).unwrap_or(default_workers),
+        None => default_workers,
     };
     tracing::info!(workers, "host pipeline workers: started");
     workers
@@ -1388,7 +1393,7 @@ fn workers() -> bool {
                     // SAFETY: a plain call on our own thread.
                     unsafe {
                         use windows::Win32::System::Threading::*;
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
                     }
                     loop {
                         let asked = Instant::now();

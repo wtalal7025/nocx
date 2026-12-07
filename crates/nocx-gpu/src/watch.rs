@@ -169,36 +169,65 @@ pub(crate) fn ask_ahead_done() {
 /// ([`wrote`]) or end the asking ([`ask_once_end`]).
 pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     let _zone = nocx_tracy::zone!("write watch: one asking");
-    ask_once_end();
-    ask_ahead(ranges);
-    let mut j = journal();
-    let j = &mut *j;
-    if j.ahead.is_empty() {
-        // `ask_ahead` asked nothing (fewer than two ranges).
+    thread_local! {
+        static PIECES: std::cell::RefCell<(Vec<(usize, usize)>, Vec<(usize, usize)>)> =
+            const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+    }
+    PIECES.with_borrow_mut(|(pieces, non_views)| {
+        pieces.clear();
+        non_views.clear();
+        {
+            let g = guards();
+            let mut spared = 0usize;
+            for &(start, end) in ranges {
+                if start >= end {
+                    continue;
+                }
+                let p = (start / PAGE, end.div_ceil(PAGE));
+                if known_view(&g, p.0) {
+                    spared += 1;
+                } else {
+                    pieces.push(p);
+                    non_views.push(p);
+                }
+            }
+            for _ in 0..spared {
+                crate::vmcalls::spared();
+            }
+        }
+        let mut j = journal();
+        let j = &mut *j;
+        j.kept = false;
+        j.ahead.clear();
         j.asked += 1;
         j.ahead_asked = j.asked;
-    }
-    // `ask_ahead` leaves a range that lies alone to `writes`, which asks
-    // once per flush: with one asking for the submission that was every
-    // such range asked again at each of its 70 flushes (one run: 2,300
-    // askings a frame with the switch on, as without it). They are asked
-    // here, once; what is not write-watched stays with `writes`.
-    for &(start, end) in ranges {
-        if start >= end {
-            continue;
+        if pieces.len() >= 2 {
+            pieces.sort_unstable();
+            let mut i = 0;
+            while i < pieces.len() {
+                let first = pieces[i].0;
+                let mut last = pieces[i].1;
+                let mut k = i + 1;
+                while k < pieces.len()
+                    && pieces[k].0 <= last + AHEAD_GAP
+                    && last.max(pieces[k].1) - first <= AHEAD_MAX
+                {
+                    last = last.max(pieces[k].1);
+                    k += 1;
+                }
+                ask_run(j, &pieces[i..k]);
+                i = k;
+            }
         }
-        let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-        if known_view(&guards(), first) {
-            crate::vmcalls::spared();
-            continue;
+        for &(first, last) in non_views.iter() {
+            if !j.ahead.iter().any(|&(a, b)| a <= first && last <= b) && ask_kernel(j, first, last) {
+                j.ahead.push((first, last));
+            }
         }
-        if !j.ahead.iter().any(|&(a, b)| a <= first && last <= b) && ask_kernel(j, first, last) {
-            j.ahead.push((first, last));
-        }
-    }
-    j.kept = !j.ahead.is_empty();
-    #[cfg(feature = "diagnostics")]
-    calls::covering(&j.ahead, ranges);
+        j.kept = !j.ahead.is_empty();
+        #[cfg(feature = "diagnostics")]
+        calls::covering(&j.ahead, ranges);
+    });
 }
 
 /// The submission's one asking stands no longer: its refreshes are done,
@@ -284,9 +313,13 @@ fn ask_kernel(j: &mut Journal, first: usize, last: usize) -> bool {
         slow(started.elapsed().as_micros() as u64);
     }
     let now = j.ahead_asked;
+    let mut prev_page = usize::MAX;
     for k in 0..count {
         let page = j.found[k] / PAGE;
-        j.written.insert(page, now);
+        if page != prev_page {
+            prev_page = page;
+            j.written.insert(page, now);
+        }
     }
     true
 }
@@ -376,9 +409,19 @@ pub(crate) fn writes(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>
     }
     j.asked += 1;
     let now = j.asked;
-    let pages = j.found[..count].iter().map(|&at| at / PAGE).chain(guarded);
-    for page in pages.collect::<Vec<_>>() {
-        j.written.insert(page, now);
+    let mut prev_page = usize::MAX;
+    for k in 0..count {
+        let page = j.found[k] / PAGE;
+        if page != prev_page {
+            prev_page = page;
+            j.written.insert(page, now);
+        }
+    }
+    for page in guarded {
+        if page != prev_page {
+            prev_page = page;
+            j.written.insert(page, now);
+        }
     }
     Some((
         now,
@@ -706,22 +749,21 @@ pub(crate) fn views_mapped(at: usize, len: usize) {
     if len == 0 {
         return;
     }
-    let mut others = Vec::new();
-    for block in at / BLOCK..at.saturating_add(len).div_ceil(BLOCK) {
-        let aliases = crate::titleviews::aliases_of_block(block * BLOCK);
-        if aliases.len() < MANY_VIEWS {
-            others.extend(aliases.into_iter().map(|a| a / BLOCK));
-        }
-    }
-    if others.is_empty() {
+    // The guards' lock, then the views' (the order `protect_aliases`
+    // takes them in). With no block noted clean there is none to note
+    // written: a frame reset maps some 28,000 views, of 5 to 33 or more
+    // blocks each, whose aliases are not looked up then.
+    let mut g = guards();
+    if g.clean.is_empty() {
         return;
     }
-    let mut g = guards();
-    for block in others {
+    let g = &mut *g;
+    crate::titleviews::aliases_of_range(at, len, MANY_VIEWS, |a| {
+        let block = a / BLOCK;
         if g.protected.contains(&block) && g.clean.remove(&block) {
             ALIASES[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-    }
+    });
 }
 
 /// Whether every block of `[at, at + len)` is one we made read-only

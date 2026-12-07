@@ -29,7 +29,7 @@ use nocx_game::hooks::SettingsManager;
 use nocx_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, ask_quit, reset_test_thread, input, input_with_keys,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, ask_quit, reset_frame, reset_test_thread, input, input_with_keys,
     is_open,
 };
 

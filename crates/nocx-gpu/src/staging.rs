@@ -171,6 +171,23 @@ impl Staging {
             a.sent_in = a.sent_in.max(number);
         }
     }
+
+    /// Extends the tail piece of `arena` in-place from `old_len` to `new_len` without
+    /// creating a new upload allocation or copy entry, returning the pointer at `offset + old_len`.
+    pub(crate) fn try_extend_tail(&mut self, arena: usize, offset: u64, old_len: u64, new_len: u64) -> Option<*mut u8> {
+        if new_len <= old_len || new_len > ARENA_PIECE_MOST || self.current != Some(arena) {
+            return None;
+        }
+        let a = self.arenas.get_mut(arena)?;
+        let old_piece = old_len.max(1).next_multiple_of(16);
+        let new_piece = new_len.max(1).next_multiple_of(16);
+        if offset + old_piece != a.used || offset + new_piece > ARENA {
+            return None;
+        }
+        a.used = offset + new_piece;
+        // SAFETY: `offset + old_len < offset + new_piece <= ARENA` inside the arena's mapping.
+        Some(unsafe { a.data.add((offset + old_len) as usize) })
+    }
 }
 
 /// Upload memory a [`Staging::cut`] wants made: an arena, or a buffer of

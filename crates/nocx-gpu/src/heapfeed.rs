@@ -56,7 +56,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
-use crate::host::{CopyClass, CopyUp};
+use crate::host::CopyClass;
 use crate::shadow::Shadow;
 use crate::staging::{Made, Piece, Staging, Want};
 
@@ -189,6 +189,7 @@ pub struct Region {
 struct Queued {
     buffer: ID3D12Resource,
     offset: u64,
+    data: usize,
     arena: Option<usize>,
     at: u64,
     len: u64,
@@ -326,7 +327,96 @@ impl Feed {
     /// with the lock let go. `Err`: the range needs upload memory not yet
     /// made, and nothing was taken or queued.
     fn queue(&mut self, start: usize, from: usize, to: usize, made: &mut Option<Made>) -> Result<(), Want> {
+        let at = (from - start) as u64;
         let len = (to - from) as u64;
+        let end = at + len;
+
+        // Safe range coalescing: only merge if the new range is FULLY CONTAINED
+        // within an already-allocated upload buffer. We do NOT extend at/len beyond
+        // the original allocation, as that would cause CopyBufferRegion to read/write
+        // outside the allocated upload memory (D3D12 E_INVALIDARG).
+        //
+        // For adjacent/nearby ranges that don't fit in existing allocations,
+        // we let them become separate queued copies. The O(N²) issue in
+        // copy_runs_into is fixed there instead (host.rs).
+
+        // First, check if the new range falls entirely within an existing queued copy.
+        // Only look at recent entries (last 32) for efficiency.
+        for q in self.queued.iter_mut().rev().take(32) {
+            let q_end = q.at + q.len;
+            if q.at <= at && end <= q_end {
+                // SAFETY: `q.data` is live mapped upload memory held by `q` until `send()`.
+                let dst = (q.data + (at - q.at) as usize) as *mut u8;
+                #[cfg(feature = "diagnostics")]
+                if let Some(model) = &mut self.model {
+                    let beside = &mut model[from - start..to - start];
+                    take(from, beside.as_mut_ptr(), to - from);
+                    // SAFETY: `dst` is mapped upload memory of `to - from` bytes, apart from `model`.
+                    unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), dst, to - from) };
+                    return Ok(());
+                }
+                take(from, dst, to - from);
+                return Ok(());
+            }
+            if q.at < end && at < q_end {
+                // Overlaps but not fully contained - can't safely merge without reallocation
+                break;
+            }
+        }
+
+        // Coalesce micro-gaps (<= 512 B) or forward partial overlaps into the most recent queued piece
+        // when it sits at the active staging arena tail and no card-owned range lies in the gap.
+        const MAX_GAP: u64 = 512;
+        if let Some(last) = self.queued.last_mut()
+            && let Some(arena_idx) = last.arena
+        {
+            let last_end = last.at + last.len;
+            if last_end <= at
+                && at - last_end <= MAX_GAP
+                && (at == last_end
+                    || !self
+                        .cards_own
+                        .iter()
+                        .any(|&(ca, cb)| ca < from && start + (last_end as usize) < cb))
+                && let Some(ext_dst) = self.staging.try_extend_tail(arena_idx, last.offset, last.len, end - last.at)
+            {
+                let ext_from = start + last_end as usize;
+                let ext_len = (end - last_end) as usize;
+                #[cfg(feature = "diagnostics")]
+                if let Some(model) = &mut self.model {
+                    let beside = &mut model[last_end as usize..end as usize];
+                    take(ext_from, beside.as_mut_ptr(), ext_len);
+                    // SAFETY: `ext_dst` has `ext_len` bytes of live arena upload memory.
+                    unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), ext_dst, ext_len) };
+                    last.len = end - last.at;
+                    return Ok(());
+                }
+                take(ext_from, ext_dst, ext_len);
+                last.len = end - last.at;
+                return Ok(());
+            } else if last.at <= at
+                && at < last_end
+                && end > last_end
+                && self.staging.try_extend_tail(arena_idx, last.offset, last.len, end - last.at).is_some()
+            {
+                // SAFETY: `last.data + (at - last.at)` through `end - last.at` is now allocated in arena.
+                let dst = (last.data + (at - last.at) as usize) as *mut u8;
+                #[cfg(feature = "diagnostics")]
+                if let Some(model) = &mut self.model {
+                    let beside = &mut model[from - start..to - start];
+                    take(from, beside.as_mut_ptr(), to - from);
+                    // SAFETY: `dst` has `to - from` bytes of live arena upload memory.
+                    unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), dst, to - from) };
+                    last.len = end - last.at;
+                    return Ok(());
+                }
+                take(from, dst, to - from);
+                last.len = end - last.at;
+                return Ok(());
+            }
+        }
+
+        // Not contained in existing allocation: create a new queued copy.
         let Piece { buffer, offset, data, arena } = self.staging.cut_from(len, made)?;
         // With the check: taken into the model, and from there into the
         // upload memory (write-combined: not read back).
@@ -337,12 +427,12 @@ impl Feed {
             // SAFETY: `data` is mapped upload memory of `to - from` bytes,
             // apart from the model.
             unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), data, to - from) };
-            self.queued.push(Queued { buffer, offset, arena, at: (from - start) as u64, len });
+            self.queued.push(Queued { buffer, offset, data: data as usize, arena, at, len });
             QUEUED.store(true, Ordering::Release);
             return Ok(());
         }
         take(from, data, to - from);
-        self.queued.push(Queued { buffer, offset, arena, at: (from - start) as u64, len });
+        self.queued.push(Queued { buffer, offset, data: data as usize, arena, at, len });
         QUEUED.store(true, Ordering::Release);
         Ok(())
     }
@@ -1606,40 +1696,65 @@ pub(crate) fn queued() -> bool {
 /// to the copy queue (`Host::copy_send`), in the order queued, the staging
 /// pieces taken by `number`. The submission's queue goes behind them where
 /// its lists are sent (`Host::behind_copies`).
+static SEND_STATS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4]; // calls, copies, bytes, lock_us
+
+pub(crate) fn take_send_profile() -> [u64; 4] {
+    std::array::from_fn(|i| SEND_STATS[i].swap(0, Ordering::Relaxed))
+}
+
 pub(crate) fn send(host: &crate::host::Host, number: u64) {
-    let (queued, buffer) = {
-        let mut feed = feed();
-        QUEUED.store(false, Ordering::Release);
-        let queued = std::mem::take(&mut feed.queued);
-        for q in &queued {
-            feed.staging.taken(q.arena, number);
+    thread_local! {
+        static SEND_QUEUED: std::cell::RefCell<Vec<Queued>> = const { std::cell::RefCell::new(Vec::new()) };
+        static SEND_SLICES: std::cell::RefCell<Vec<(&'static ID3D12Resource, u64, u64, u64)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    SEND_QUEUED.with_borrow_mut(|queued| {
+        queued.clear();
+        let t_lock = std::time::Instant::now();
+        let buffer = {
+            let mut feed = feed();
+            QUEUED.store(false, Ordering::Release);
+            std::mem::swap(&mut feed.queued, queued);
+            for q in queued.iter() {
+                feed.staging.taken(q.arena, number);
+            }
+            let Some(heap) = &feed.heap else {
+                queued.clear();
+                return;
+            };
+            heap.shadow.buffer.clone()
+        };
+        SEND_STATS[3].fetch_add(t_lock.elapsed().as_micros() as u64, Ordering::Relaxed);
+        if queued.is_empty() {
+            return;
         }
-        let Some(heap) = &feed.heap else { return };
-        (queued, heap.shadow.buffer.clone())
-    };
-    if queued.is_empty() {
-        return;
-    }
-    if crate::cardzones::times() {
-        lie(&queued);
-    }
-    let copies: Vec<CopyUp> = queued
-        .iter()
-        .map(|q| CopyUp {
-            class: CopyClass::Heap,
-            to: buffer.clone(),
-            from: q.buffer.clone(),
-            offset: q.offset,
-            at: q.at,
-            len: q.len,
-        })
-        .collect();
-    host.copy_send(number, &copies);
-    // A buffer of its own is kept until this submission has finished (its
-    // queue ran behind the copy); an arena's piece by its arena.
-    for q in queued {
-        if q.arena.is_none() {
-            crate::host::retire(q.buffer);
+        SEND_STATS[0].fetch_add(1, Ordering::Relaxed);
+        SEND_STATS[1].fetch_add(queued.len() as u64, Ordering::Relaxed);
+        let bytes: u64 = queued.iter().map(|q| q.len).sum();
+        SEND_STATS[2].fetch_add(bytes, Ordering::Relaxed);
+        if crate::cardzones::times() {
+            lie(queued);
         }
-    }
+        SEND_SLICES.with_borrow_mut(|slices| {
+            slices.clear();
+            slices.extend(queued.iter().map(|q| {
+                // SAFETY: `&q.buffer` borrows `queued` only during `copy_send_same`.
+                let r: &'static ID3D12Resource = unsafe { &*std::ptr::from_ref(&q.buffer) };
+                (r, q.offset, q.at, q.len)
+            }));
+            host.copy_send_same(number, CopyClass::Heap, &buffer, slices);
+            slices.clear();
+        });
+        // A buffer of its own is kept until this submission has finished (its
+        // queue ran behind the copy); an arena's piece by its arena.
+        let mut own_buffers = Vec::new();
+        for q in queued.drain(..) {
+            if q.arena.is_none() {
+                own_buffers.push(q.buffer);
+            }
+        }
+        if !own_buffers.is_empty() {
+            crate::host::retire_vec(own_buffers);
+        }
+    });
 }

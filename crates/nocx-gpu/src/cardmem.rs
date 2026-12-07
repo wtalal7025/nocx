@@ -133,7 +133,7 @@ impl Figures {
 const MARGIN_LEAST: u64 = 256 << 20;
 /// The bounds of [`Figures::reserve`].
 const RESERVE_LEAST: u64 = 256 << 20;
-const RESERVE_MOST: u64 = 1 << 30;
+const RESERVE_MOST: u64 = 384 << 20;
 
 /// How long figures are held when no frame begins (a load).
 const HELD: Duration = Duration::from_millis(50);
@@ -241,7 +241,8 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 10 * 8;
+    let limit = f.target().min(f.budget / 10 * 9);
+    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= limit;
     if may {
         PLACED_SINCE.fetch_add(bytes, Relaxed);
     }

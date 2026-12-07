@@ -694,10 +694,28 @@ pub(crate) struct Plane {
     resources: *const This,
     _source: *const u8,
     _placement: *const u8,
-    _colour_space: u32,
+    /// A `DXGI_COLOR_SPACE_TYPE` word saying how this plane is encoded.
+    colour_space: u32,
     _rest: [u32; 7],
 }
 const _: () = assert!(std::mem::size_of::<Plane>() == 72);
+const _: () = assert!(std::mem::offset_of!(Plane, colour_space) == 0x28);
+
+/// The console's colour space for plane `index` at the 72-byte retail stride.
+/// An unreadable one is [`crate::hdr::UNKNOWN_SPACE`], which leaves the
+/// plane's format to decide.
+fn plane_colour_space(parameters: *const Plane, index: usize) -> u32 {
+    if parameters.is_null() {
+        return crate::hdr::UNKNOWN_SPACE;
+    }
+    // SAFETY: the title passes `planes` descriptions of 72 bytes each, and
+    // the caller only asks for an index below that count.
+    let plane = unsafe { &*parameters.add(index) };
+    if plane.count == 0 {
+        return crate::hdr::UNKNOWN_SPACE;
+    }
+    plane.colour_space
+}
 /// Submission tagged with the frame it belongs to `(count, lists, frame
 /// token, flags)`; frames are paced elsewhere, so it runs as a plain one.
 extern "system" fn execute_x(this: This, count: u32, lists: *const This, _token: u64, _flags: u32) {
@@ -1003,8 +1021,14 @@ extern "system" fn present(
                     .flatten()
             })
             .collect();
+        // How the title says each of its first two planes is encoded. Only
+        // HDR presentation reads them; the plain SDR path ignores them.
+        let spaces = [
+            plane_colour_space(plane_parameters, 0),
+            if planes > 1 { plane_colour_space(plane_parameters, 1) } else { crate::hdr::UNKNOWN_SPACE },
+        ];
         let reflex = crate::reflex::present_begin();
-        let shown = host.present(&texture, &over, frame);
+        let shown = host.present(&texture, &over, spaces, frame);
         crate::reflex::present_end(reflex);
         #[cfg(feature = "diagnostics")]
         blinks(frame, resource, shown);

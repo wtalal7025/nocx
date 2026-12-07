@@ -571,7 +571,7 @@ fn opus_log(connection: *const Connection, stream: usize, frames: Option<u32>) {
     use std::time::Instant;
     type Log = (Option<Instant>, BTreeMap<(usize, usize), u64>);
     static LOG: Mutex<Log> = Mutex::new((None, BTreeMap::new()));
-    let Some(ms) = super::audio::voice_log_ms() else {
+    let Some(ms) = std::env::var("NOCX_VOICE_LOG").ok().and_then(|v| v.trim().parse::<u128>().ok()) else {
         return;
     };
     let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());

@@ -219,15 +219,24 @@ struct Mode {
 }
 const _: () = assert!(size_of::<Mode>() == 32);
 
-/// The size of the display the console reports: 3840x2160 (a console
-/// reports the television it is plugged into: a Series X on a 1080p set
-/// lists a 1080p mode).
-/// shortcut: not yet the host display's own size; make it so once a title
-/// is seen to render for the mode it is given.
+/// The size of the display the console reports: `NOCX_RESOLUTION` if set
+/// (`WxH`), else `3840x2160` (a console reports the television it is plugged
+/// into: a Series X on a 1080p set lists a 1080p mode).
+fn parse_resolution(raw: &str) -> Option<(u32, u32)> {
+    let (w, h) = raw.trim().split_once(['x', 'X'])?;
+    let w = w.trim().parse::<u32>().ok()?;
+    let h = h.trim().parse::<u32>().ok()?;
+    (w >= 320 && h >= 200).then_some((w, h))
+}
+
 fn display_size() -> (u32, u32) {
     static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
-        let size = (3840, 2160);
+        let size = std::env::var("NOCX_RESOLUTION")
+            .ok()
+            .as_deref()
+            .and_then(parse_resolution)
+            .unwrap_or((3840, 2160));
         tracing::info!(width = size.0, height = size.1, "display: the mode reported to the title");
         size
     })
@@ -279,3 +288,17 @@ static OUTPUT_FUNCTIONS: Table<32> = {
     f[21] = modes as *const (); // 0xa8
     Table(f)
 };
+
+#[cfg(test)]
+mod tests {
+    use super::parse_resolution;
+
+    #[test]
+    fn parses_nocx_resolution() {
+        assert_eq!(parse_resolution("1920x1080"), Some((1920, 1080)));
+        assert_eq!(parse_resolution(" 2560X1440 "), Some((2560, 1440)));
+        assert_eq!(parse_resolution("1280x720"), Some((1280, 720)));
+        assert_eq!(parse_resolution("100x100"), None);
+        assert_eq!(parse_resolution("invalid"), None);
+    }
+}

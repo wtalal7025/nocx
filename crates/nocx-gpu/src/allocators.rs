@@ -103,18 +103,95 @@ fn lock(pooled: &Pooled) -> std::sync::MutexGuard<'_, State> {
 
 /// Allocators reset, with no list recorded from them, by kind.
 static FREE: Mutex<[Vec<Arc<Pooled>>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
+static FREE_LEN: [std::sync::atomic::AtomicUsize; 2] =
+    [std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0)];
+static TO_RESET: Mutex<Vec<Arc<Pooled>>> = Mutex::new(Vec::new());
+static RESET_WAKE: std::sync::Condvar = std::sync::Condvar::new();
+static RESET_WORKER: std::sync::Once = std::sync::Once::new();
+
+fn ensure_reset_worker() {
+    RESET_WORKER.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("nocx-alloc-reset".into())
+            .spawn(|| loop {
+                let batch = {
+                    let mut q = TO_RESET.lock().unwrap_or_else(|e| e.into_inner());
+                    while q.is_empty() {
+                        q = RESET_WAKE.wait(q).unwrap_or_else(|e| e.into_inner());
+                    }
+                    std::mem::take(&mut *q)
+                };
+                for pooled in batch {
+                    // SAFETY: every list recorded from it since its reset gave its lease back.
+                    if let Err(e) = unsafe { pooled.allocator.Reset() } {
+                        crate::host::fail(format_args!("a command allocator did not reset ({e})"));
+                    }
+                    COUNTS[RESET].fetch_add(1, Relaxed);
+                    let kind = pooled.kind;
+                    FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].push(pooled);
+                    FREE_LEN[kind].fetch_add(1, Relaxed);
+                }
+            });
+    });
+}
+
+thread_local! {
+    static BATCH_RESET: RefCell<Option<Vec<Arc<Pooled>>>> = const { RefCell::new(None) };
+}
+
+/// Drops `leases`, deferring `Reset()` of eligible allocators under a single `TO_RESET` lock.
+pub(crate) fn drop_leases_batch(leases: Vec<Lease>) {
+    if leases.is_empty() {
+        return;
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let pending = BATCH_RESET.with_borrow_mut(|slot| slot.take().unwrap_or_default());
+            if !pending.is_empty() {
+                ensure_reset_worker();
+                TO_RESET.lock().unwrap_or_else(|e| e.into_inner()).extend(pending);
+                RESET_WAKE.notify_one();
+            }
+        }
+    }
+    BATCH_RESET.with_borrow_mut(|slot| {
+        if slot.is_none() {
+            *slot = Some(Vec::with_capacity(leases.len()));
+        }
+    });
+    let _guard = Guard;
+    drop(leases);
+}
 
 /// Resets an allocator no lease and no thread holds and keeps it for reuse.
 /// (Nothing else can reach it: no thread takes it, no list is on it.)
 fn free(pooled: Arc<Pooled>) {
+    let kind = pooled.kind;
+    if FREE_LEN[kind].load(Relaxed) >= 2 {
+        let returned = BATCH_RESET.with_borrow_mut(|slot| match slot.as_mut() {
+            Some(v) => {
+                v.push(pooled);
+                None
+            }
+            None => Some(pooled),
+        });
+        let Some(pooled) = returned else {
+            return;
+        };
+        ensure_reset_worker();
+        TO_RESET.lock().unwrap_or_else(|e| e.into_inner()).push(pooled);
+        RESET_WAKE.notify_one();
+        return;
+    }
     // SAFETY: every list recorded from it since its reset gave its lease
     // back: none is recording, and none the card may still run.
     if let Err(e) = unsafe { pooled.allocator.Reset() } {
         crate::host::fail(format_args!("a command allocator did not reset ({e})"));
     }
     COUNTS[RESET].fetch_add(1, Relaxed);
-    let kind = pooled.kind;
     FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].push(pooled);
+    FREE_LEN[kind].fetch_add(1, Relaxed);
 }
 
 /// A thread's allocators for the frame, by kind.
@@ -123,17 +200,46 @@ struct Taken {
     by_kind: [Vec<Arc<Pooled>>; 2],
 }
 
+fn drain_preserving_capacity<T>(items: &mut Vec<T>, mut consume: impl FnMut(T)) {
+    for item in items.drain(..) {
+        consume(item);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drain_preserving_capacity;
+
+    #[test]
+    fn draining_allocators_keeps_the_per_kind_vector_allocation() {
+        let mut allocators = Vec::with_capacity(8);
+        allocators.extend([1, 2, 3]);
+        let allocation = allocators.as_ptr();
+        let capacity = allocators.capacity();
+        let mut released = Vec::new();
+
+        drain_preserving_capacity(&mut allocators, |allocator| released.push(allocator));
+
+        assert_eq!(released, [1, 2, 3]);
+        assert!(allocators.is_empty());
+        assert_eq!(allocators.as_ptr(), allocation);
+        assert_eq!(allocators.capacity(), capacity);
+    }
+}
+
 impl Taken {
     /// The frame moved on (or the thread ends): its allocators take no
     /// more lists, and those with no lease out are reset.
     fn let_go(&mut self) {
-        for pooled in self.by_kind.iter_mut().flat_map(std::mem::take) {
-            let mut state = lock(&pooled);
-            state.taken = false;
-            if state.leases == 0 {
-                drop(state);
-                free(pooled);
-            }
+        for kind in &mut self.by_kind {
+            drain_preserving_capacity(kind, |pooled| {
+                let mut state = lock(&pooled);
+                state.taken = false;
+                if state.leases == 0 {
+                    drop(state);
+                    free(pooled);
+                }
+            });
         }
     }
 }
@@ -204,18 +310,38 @@ fn claim(pooled: &Pooled, frame: u64) -> bool {
 /// A reset allocator of `kind`, kept or made, taken by a thread (`taken`)
 /// or by one list alone.
 fn take(kind: usize, taken: bool) -> windows::core::Result<Arc<Pooled>> {
-    let kept = FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].pop();
+    let kept = {
+        let mut free = FREE.lock().unwrap_or_else(|e| e.into_inner());
+        let p = free[kind].pop();
+        if p.is_some() {
+            FREE_LEN[kind].fetch_sub(1, Relaxed);
+        }
+        p
+    };
     let pooled = match kept {
         Some(p) => p,
         None => {
-            let Some(host) = crate::host::host() else {
-                return Err(windows::core::Error::empty());
+            let pending = {
+                let mut q = TO_RESET.lock().unwrap_or_else(|e| e.into_inner());
+                q.iter().rposition(|p| p.kind == kind).map(|i| q.swap_remove(i))
             };
-            crate::made::at(if kind == COPY { "copy command allocator" } else { "command allocator" }, 0);
-            // SAFETY: plain object creation.
-            let allocator: ID3D12CommandAllocator = unsafe { host.device.CreateCommandAllocator(KINDS[kind]) }?;
-            COUNTS[ALIVE].fetch_add(1, Relaxed);
-            Arc::new(Pooled { allocator, kind, state: Mutex::default() })
+            if let Some(p) = pending {
+                // SAFETY: every list recorded from it gave its lease back.
+                if let Err(e) = unsafe { p.allocator.Reset() } {
+                    crate::host::fail(format_args!("a command allocator did not reset ({e})"));
+                }
+                COUNTS[RESET].fetch_add(1, Relaxed);
+                p
+            } else {
+                let Some(host) = crate::host::host() else {
+                    return Err(windows::core::Error::empty());
+                };
+                crate::made::at(if kind == COPY { "copy command allocator" } else { "command allocator" }, 0);
+                // SAFETY: plain object creation.
+                let allocator: ID3D12CommandAllocator = unsafe { host.device.CreateCommandAllocator(KINDS[kind]) }?;
+                COUNTS[ALIVE].fetch_add(1, Relaxed);
+                Arc::new(Pooled { allocator, kind, state: Mutex::default() })
+            }
         }
     };
     lock(&pooled).taken = taken;

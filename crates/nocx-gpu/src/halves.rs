@@ -145,8 +145,10 @@ pub(crate) enum N {
 const COUNTS: usize = 8;
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
-pub(crate) fn add(n: N, by: u64) {
-    COUNT[n as usize].fetch_add(by, Relaxed);
+#[inline]
+pub(crate) fn add(_n: N, _by: u64) {
+    #[cfg(feature = "diagnostics")]
+    COUNT[_n as usize].fetch_add(_by, Relaxed);
 }
 
 /// Half places looked at, by the format of their view (0: none, or not a

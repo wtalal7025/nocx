@@ -1209,7 +1209,8 @@ pub fn prompt_keys() -> Vec<(nocx_game::prompts::PadControl, Vec<u8>)> {
 /// [`prompt_keys`] as they act in a land or water vehicle's driver seat (`fallback_with_bindings` and
 /// `overlay_mouse_mapping` with `VehicleSeat::Driver`, not in cinematic mode): Shift and Ctrl press none of their
 /// buttons and are the left stick's up and down; the handbrake keys are A (not X); the move up and down keys are the
-/// triggers; the mouse's trigger buttons are the bumpers. Aircraft pilots keep the on-foot keys.
+/// triggers; the mouse's trigger buttons are the bumpers. Aircraft pilots keep W A S D as the stick, with Shift as the
+/// throttle and Ctrl as the brake (`native_mouse::fallback_with_bindings`).
 pub fn prompt_keys_driving() -> Vec<(nocx_game::prompts::PadControl, Vec<u8>)> {
     use nocx_game::prompts::PadControl as C;
     let b = current();

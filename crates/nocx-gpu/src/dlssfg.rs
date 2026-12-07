@@ -81,7 +81,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_FENCE_FLAG_NONE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
     D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
+    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
     D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET,
     D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATES, ID3D12CommandAllocator, ID3D12Fence,
@@ -794,10 +795,14 @@ struct OwnList {
 struct Pictures {
     kept: ID3D12Resource,
     generated: Vec<ID3D12Resource>,
-    over: Vec<(ID3D12Resource, DXGI_FORMAT)>,
+    over: Vec<(ID3D12Resource, DXGI_FORMAT, crate::hdr::Space)>,
     made_for: (u32, u32, i32),
-    /// Width, height and format of each of the title's planes over it.
-    over_for: Vec<(u64, u32, i32)>,
+    /// The base's space and the output; kept with the pictures because `show`
+    /// and the evaluation read them.
+    base_space: crate::hdr::Space,
+    out: Option<crate::hdr::Out>,
+    /// Width, height, format and space of each plane over it.
+    over_for: Vec<(u64, u32, i32, u32)>,
 }
 
 /// What a generator's feature is made for: one is made again when any of
@@ -810,6 +815,8 @@ struct Made {
     render: [u32; 2],
     /// FSR's creation flags ([`crate::fsrfg::flags`]); 0 for DLSS.
     flags: u32,
+    /// The pictures are HDR10 PQ (an R10 chain with `Out::Pq`).
+    hdr10: bool,
 }
 
 /// A generator's feature: NGX's, or AMD's context.
@@ -999,10 +1006,13 @@ impl Presenting {
         };
         let Ok(back) = back else { return };
         let (size, format) = self.window;
-        // Copied where it has the window's size, drawn stretched where not.
+        let hdr = pictures.out == Some(crate::hdr::Out::Pq);
+        // Copied where it has the window's size, drawn stretched where not. An
+        // HDR picture with an interface is composed in one pass instead.
         let whole = [pictures.made_for.0, pictures.made_for.1] == size
             && !crate::planes::exposure_active()
-            && crate::planes::aspect_viewport(size).is_none();
+            && crate::planes::aspect_viewport(size).is_none()
+            && !(hdr && !pictures.over.is_empty());
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
         let ran = self.run(host, |list| {
@@ -1024,11 +1034,37 @@ impl Presenting {
                 }
                 if !whole || !pictures.over.is_empty() {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                    if !whole {
-                        crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
-                    }
-                    for (plane, viewed) in &pictures.over {
-                        crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                    if hdr {
+                        if pictures.over.len() > 1 {
+                            static SAID: AtomicBool = AtomicBool::new(false);
+                            if !SAID.swap(true, Relaxed) {
+                                tracing::debug!(
+                                    planes = pictures.over.len(),
+                                    "frame generation: HDR compositing reads the first interface plane only"
+                                );
+                            }
+                        }
+                        let overlay = pictures.over.first().map(|(plane, viewed, space)| (plane, *viewed, *space));
+                        // `kept` and the generated pictures are always PQ on
+                        // an HDR10 chain: the title's scene was converted
+                        // before generation where it was not.
+                        crate::planes::record_hdr(
+                            host,
+                            list,
+                            &back,
+                            size,
+                            format,
+                            (source, DXGI_FORMAT(pictures.made_for.2), crate::hdr::Space::Pq2020),
+                            overlay,
+                            crate::hdr::Out::Pq,
+                        );
+                    } else {
+                        if !whole {
+                            crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
+                        }
+                        for (plane, viewed, _) in &pictures.over {
+                            crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                        }
                     }
                 }
                 if crate::overlay::shown() {
@@ -1083,12 +1119,30 @@ impl Presenting {
 
     /// Our pictures for a frame of this size and format, with `count`
     /// generated ones, and our copies for the planes `over` it.
-    fn pictures_for(&mut self, size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &[Over]) -> Option<Arc<Pictures>> {
+    fn pictures_for(
+        &mut self,
+        size: [u32; 2],
+        format: DXGI_FORMAT,
+        count: usize,
+        over: &[Over],
+        base_space: crate::hdr::Space,
+        out: Option<crate::hdr::Out>,
+    ) -> Option<Arc<Pictures>> {
         let key = (size[0], size[1], format.0);
-        let (over_descs, over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
-        if let Some(p) =
-            self.pictures.as_ref().filter(|p| p.made_for == key && p.generated.len() == count && p.over_for == over_for)
-        {
+        let (over_descs, over_for): (Vec<_>, Vec<_>) = over
+            .iter()
+            .map(|plane| {
+                let (desc, at) = describe(&plane.0.texture);
+                (desc, (at.0, at.1, at.2, plane.2 as u32))
+            })
+            .unzip();
+        if let Some(p) = self.pictures.as_ref().filter(|p| {
+            p.made_for == key
+                && p.generated.len() == count
+                && p.over_for == over_for
+                && p.base_space == base_space
+                && p.out == out
+        }) {
             return Some(p.clone());
         }
         let desc = D3D12_RESOURCE_DESC {
@@ -1102,7 +1156,11 @@ impl Presenting {
             Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             ..Default::default()
         };
-        let kept = texture(&desc, PICTURE_REST)?;
+        // The kept picture is also a render target when the title's scene has
+        // to be converted to the chain's space before generation.
+        let mut kept_desc = desc;
+        kept_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        let kept = texture(&kept_desc, PICTURE_REST)?;
         let generated = (0..count).map(|_| texture(&desc, PICTURE_REST)).collect::<Option<Vec<_>>>()?;
         // As the title's, less what only its own use needs: a copy is
         // written by copies and read by the draw.
@@ -1112,10 +1170,10 @@ impl Presenting {
             .map(|(mut desc, plane)| {
                 desc.Alignment = 0;
                 desc.Flags = D3D12_RESOURCE_FLAG_NONE;
-                Some((texture(&desc, OVER_REST)?, plane.1))
+                Some((texture(&desc, OVER_REST)?, plane.1, plane.2))
             })
             .collect::<Option<Vec<_>>>()?;
-        let made = Arc::new(Pictures { kept, generated, over, made_for: key, over_for });
+        let made = Arc::new(Pictures { kept, generated, over, made_for: key, base_space, out, over_for });
         if let Some(old) = self.pictures.replace(made.clone()) {
             self.retire(Box::new(old));
         }
@@ -1158,6 +1216,7 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
             picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
             render = format_args!("{}x{}", render[0], render[1]),
             generated_each = generated_each(),
+            hdr10 = made.hdr10,
             "DLSS frame generation: feature made"
         ),
         Of::Fsr(context) => {
@@ -1166,6 +1225,7 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
                 picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
                 render = format_args!("{}x{}", render[0], render[1]),
                 flags = format_args!("{:#x}", made.flags),
+                hdr10 = made.hdr10,
                 version = %context.provider,
                 card_memory_mb = context.memory / (1 << 20),
                 "FSR frame generation: context made"
@@ -1283,7 +1343,13 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     map.set_f32(c"DLSSG.CameraFar", view.far);
     map.set_f32(c"DLSSG.CameraFOV", view.fov);
     map.set_f32(c"DLSSG.CameraAspectRatio", view.aspect);
-    map.set_u32(c"DLSSG.ColorBuffersHDR", u32::from(e.pictures.made_for.2 == DXGI_FORMAT_R16G16B16A16_FLOAT.0));
+    map.set_u32(
+        c"DLSSG.ColorBuffersHDR",
+        u32::from(
+            e.pictures.out == Some(crate::hdr::Out::Pq)
+                || e.pictures.made_for.2 == DXGI_FORMAT_R16G16B16A16_FLOAT.0,
+        ),
+    );
     map.set_u32(c"DLSSG.DepthInverted", u32::from(inputs.depth_inverted));
     map.set_u32(c"DLSSG.CameraMotionIncluded", 1);
     map.set_u32(c"DLSSG.Reset", u32::from(e.reset && index == 1));
@@ -1307,9 +1373,9 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     unsafe { (ngx.evaluate)(list.as_raw(), e.feature.handle as *const c_void, map.params, std::ptr::null()) }
 }
 
-/// A plane the title lays over its picture (a title texture's host copy)
-/// and the format it is read in.
-pub(crate) type Over<'a> = (&'a crate::resource::HostTexture, DXGI_FORMAT);
+/// A plane the title lays over its picture (a title texture's host copy),
+/// the format it is read in and how the title says it is encoded.
+pub(crate) type Over<'a> = (&'a crate::resource::HostTexture, DXGI_FORMAT, crate::hdr::Space);
 
 /// `generator` goes off at the title's next present ([`switch`]) and stays
 /// off: what failed would fail again.
@@ -1400,6 +1466,9 @@ pub(crate) fn present(
     host: &Host,
     swap_chain: &IDXGISwapChain3,
     shown: &crate::resource::HostTexture,
+    base_viewed: DXGI_FORMAT,
+    base_space: crate::hdr::Space,
+    out: Option<crate::hdr::Out>,
     over: &[Over],
     size: [u32; 2],
     window: [u32; 2],
@@ -1484,21 +1553,27 @@ pub(crate) fn present(
     }
     let failed = &FAILED[generator.index()];
     let picture = (size[0], size[1], format.0);
+    let hdr10 = out == Some(crate::hdr::Out::Pq);
     let wanted = Made {
         generator,
         picture,
         render: inputs.render,
         flags: match generator {
             Generator::Dlss => 0,
-            Generator::Fsr => {
-                crate::fsrfg::flags(inputs.depth_inverted, inputs.vectors_jittered, inputs.vectors_at_output, format)
-            }
+            Generator::Fsr => crate::fsrfg::flags(
+                inputs.depth_inverted,
+                inputs.vectors_jittered,
+                inputs.vectors_at_output,
+                format,
+                hdr10,
+            ),
         },
+        hdr10,
     };
     if p.refused == Some(wanted) {
         return aside(p, failed);
     }
-    let Some(pictures) = p.pictures_for(size, format, each as usize, over) else {
+    let Some(pictures) = p.pictures_for(size, format, each as usize, over, base_space, out) else {
         give_up(generator, format_args!("no textures for the generated frames"));
         return aside(p, failed);
     };
@@ -1508,11 +1583,31 @@ pub(crate) fn present(
     let mut made = None;
     // Why the generation failed, if it did.
     let mut failure: Option<String> = None;
+    // The scene could not be put into the chain's space: the kept picture
+    // must not be shown.
+    let mut convert_failed = false;
     let swap_chain = p.swap_chain.as_raw();
     let frame_ms = p.step.as_secs_f32() * 1000.0;
     // The colour without the interface is only wanted where the interface is no
-    // plane of the present ([`crate::hudless`]).
-    let hudless = if over.is_empty() { hudless } else { None };
+    // plane of the present ([`crate::hudless`]). Under HDR the kept picture is
+    // already the scene without the interface, in the chain's PQ space.
+    let hudless = if over.is_empty() && !hdr10 { hudless } else { None };
+    // The generator reads an HDR10 PQ scene. A title scene already in PQ
+    // 10-bit is copied; one in scRGB or SDR is composed into the chain's
+    // space first.
+    let native = unsafe { shown.texture.GetDesc().Format };
+    let convert = hdr10 && !crate::hdr::passthrough(base_space, native);
+    if convert {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!(
+                base_format = native.0,
+                chain_format = format.0,
+                base_space = ?base_space,
+                "frame generation: converting the scene to HDR10 PQ for generation"
+            );
+        }
+    }
     let ran = p.run(host, |list| {
         if feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
@@ -1523,27 +1618,58 @@ pub(crate) fn present(
         // one does (`crate::barriers::bracket`); our pictures and copies in
         // their states of rest, which they are left in.
         unsafe {
-            let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+            let shown_access = if convert {
+                crate::barriers::ACCESS_SHADER_RESOURCE
+            } else {
+                crate::barriers::ACCESS_COPY_SOURCE
+            };
+            let (mut read, mut unread) = crate::barriers::bracket(shown, shown_access);
             for plane in over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_COPY_SOURCE);
                 read.extend(there);
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
-            list.ResourceBarrier(&[transition(&pictures.kept, PICTURE_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
-            list.CopyResource(&pictures.kept, &shown.texture);
-            for ((ours, _), plane) in pictures.over.iter().zip(over) {
+            if convert {
+                list.ResourceBarrier(&[transition(
+                    &pictures.kept,
+                    PICTURE_REST,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                )]);
+                if !crate::planes::record_hdr_whole(
+                    host,
+                    list,
+                    &pictures.kept,
+                    size,
+                    format,
+                    (&shown.texture, base_viewed, base_space),
+                    None,
+                    crate::hdr::Out::Pq,
+                ) {
+                    failure = Some("the HDR scene could not be converted for generation".into());
+                    convert_failed = true;
+                }
+                list.ResourceBarrier(&[transition(
+                    &pictures.kept,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                )]);
+            } else {
+                list.ResourceBarrier(&[transition(&pictures.kept, PICTURE_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                list.CopyResource(&pictures.kept, &shown.texture);
+                list.ResourceBarrier(&[transition(
+                    &pictures.kept,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                )]);
+            }
+            for ((ours, _, _), plane) in pictures.over.iter().zip(over) {
                 list.ResourceBarrier(&[transition(ours, OVER_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
                 list.CopyResource(ours, &plane.0.texture);
                 list.ResourceBarrier(&[transition(ours, D3D12_RESOURCE_STATE_COPY_DEST, OVER_REST)]);
             }
             crate::barriers::record_textures(list, &unread);
-            list.ResourceBarrier(&[transition(
-                &pictures.kept,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            )]);
-            if let Some(feature) = &feature {
+            if failure.is_none() && let Some(feature) = &feature {
                 let to_write: Vec<_> = pictures
                     .generated
                     .iter()
@@ -1602,6 +1728,7 @@ pub(crate) fn present(
                             right,
                             forward,
                             hudless: hudless.as_ref(),
+                            hdr10,
                         };
                         failure = context.generate(list, &frame).err();
                     }
@@ -1637,6 +1764,9 @@ pub(crate) fn present(
     if !ran {
         // Nothing of ours ran: the caller's copy shows the frame.
         give_up(generator, format_args!("a list of ours did not run"));
+        return aside(p, failed);
+    }
+    if convert_failed {
         return aside(p, failed);
     }
     if feature.is_none() || failure.is_some() {

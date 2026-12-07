@@ -119,6 +119,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
 
 /// A translated shader and the console resources its code reads.
 pub(crate) struct Translated {
+    binding_plan: OnceLock<Arc<host::Plan>>,
     pub(crate) host: nocx_shader::emit::HostShader,
     pub(crate) used: Vec<nocx_shader::UsedResource>,
     /// Whether the shader's code can store to buffer memory ([`stores`]);
@@ -365,6 +366,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
     };
     let translated = OnceLock::new();
     let _ = translated.set(Some(Translated {
+        binding_plan: OnceLock::new(),
         host,
         used: Vec::new(),
         stores: false,
@@ -435,7 +437,7 @@ fn native_half(host: nocx_shader::emit::HostShader, programs: Vec<nocx_shader::N
         })
         .map(|p| p.used)
         .unwrap_or_default();
-    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false }
+    Translated { binding_plan: OnceLock::new(), host, used, stores, stores_by_address, stores_images, threads, replaced: false }
 }
 
 /// The console's ray-tracing structure builder (`XboxBvhBuilder.dll`; its programs are the
@@ -647,7 +649,24 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
 }
 
 pub(crate) fn is_skipped(this: This) -> bool {
-    !this.is_null() && skipped_shader(&pipeline(this).shaders).is_some()
+    if this.is_null() {
+        return false;
+    }
+    use std::sync::atomic::Ordering::Relaxed;
+    static SKIP_ANY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    if SKIP_ANY.load(Relaxed) == 1 {
+        return false;
+    }
+    let skipped = skipped_shader(&pipeline(this).shaders).is_some();
+    if !skipped && SKIP_ANY.load(Relaxed) == 0 {
+        // If env wasn't set, `skipped_shader` initialized empty `HASHES`; remember fast-path.
+        if std::env::var_os("NOCX_SKIP_PIPELINES").is_none_or(|v| v.is_empty()) {
+            SKIP_ANY.store(1, Relaxed);
+        } else {
+            SKIP_ANY.store(2, Relaxed);
+        }
+    }
+    skipped
 }
 
 /// Counts a draw or dispatch of `this` intentionally skipped or dropped
@@ -844,6 +863,12 @@ fn subobject(kind: u32) -> Option<(usize, Option<&'static str>)> {
     }
 }
 
+/// The exclusive end of a subobject inside the stream, or no end if the
+/// size overflows or extends beyond the description.
+fn subobject_end(at: usize, size: usize, total: usize) -> Option<usize> {
+    let end = at.checked_add(size)?;
+    (end <= total).then_some(end)
+}
 /// Device method: a pipeline from a stream; the shaders are kept, and the
 /// graphics state for the host pipeline.
 pub(crate) extern "system" fn create_stream(
@@ -863,7 +888,11 @@ pub(crate) extern "system" fn create_stream(
     let mut graphics = host::GraphicsState::default();
     let mut record = created::Record::new(true);
     let mut at = 0;
-    while at + 8 <= desc.size {
+    while desc
+        .size
+        .checked_sub(at)
+        .is_some_and(|remaining| remaining >= 8)
+    {
         // SAFETY: inside the stream the title passes.
         let kind = unsafe { desc.stream.add(at).cast::<u32>().read_unaligned() };
         let Some((size, stage)) = subobject(kind) else {
@@ -873,6 +902,16 @@ pub(crate) extern "system" fn create_stream(
                 "pipeline subobject: of unknown size, the rest of the description is ignored"
             );
             break;
+        };
+        let Some(end) = subobject_end(at, size, desc.size) else {
+            tracing::warn!(
+                kind,
+                at,
+                size,
+                total = desc.size,
+                "pipeline subobject: truncated, the description is rejected"
+            );
+            return E_INVALIDARG;
         };
         if let Some(stage) = stage {
             // SAFETY: a shader subobject has its bytecode at +8.
@@ -885,7 +924,7 @@ pub(crate) extern "system" fn create_stream(
                 record.subobject(kind, desc.stream.add(at), size);
             }
         }
-        at += size;
+        at = end;
     }
     hand_out(shaders, Some(Box::new(graphics)), record, iid, out)
 }
@@ -1043,4 +1082,18 @@ pub(crate) fn live_quads_report() {
         LIVE_QUADS[0].load(Relaxed),
         LIVE_QUADS[1].load(Relaxed)
     );
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::subobject_end;
+
+    #[test]
+    fn stream_subobject_bounds_are_checked_without_overflow() {
+        assert_eq!(subobject_end(0, 8, 8), Some(8));
+        assert_eq!(subobject_end(8, 8, 16), Some(16));
+        assert_eq!(subobject_end(8, 9, 16), None);
+        assert_eq!(subobject_end(usize::MAX, 1, usize::MAX), None);
+        assert_eq!(subobject_end(usize::MAX - 3, 8, usize::MAX), None);
+    }
 }

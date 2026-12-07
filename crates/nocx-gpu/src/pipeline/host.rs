@@ -354,8 +354,9 @@ pub(crate) struct Stage {
     pub(crate) heap_structures: bool,
     /// The stage runs its program's quad mask variant (`Shader::quad_translated`).
     pub(crate) quad: bool,
-    /// What a bind reads of the stage's program ([`Plan`]).
-    pub(crate) plan: Plan,
+    /// What a bind reads of the stage's program ([`Plan`]), shared across all
+    /// host pipelines built from the same translated shader.
+    pub(crate) plan: Arc<Plan>,
 }
 
 /// What a bind of a stage reads of its program alone, laid out once when
@@ -408,6 +409,12 @@ pub(crate) struct TablePlan {
     /// computed ones. Diagnostics builds.
     #[cfg(feature = "diagnostics")]
     pub(crate) constant_reads: Vec<(u32, u32, u32)>,
+}
+
+impl Translated {
+    pub(super) fn binding_plan(&self) -> Arc<Plan> {
+        self.binding_plan.get_or_init(|| Arc::new(Plan::of(self))).clone()
+    }
 }
 
 impl Plan {
@@ -635,7 +642,7 @@ impl HostPipeline {
                     && u64::from_str_radix(&shader.hash, 16).is_ok_and(nocx_shader::emit::sites::listed),
                 heap_structures: crate::shader_replace::heap_structures(&shader.hash),
                 quad,
-                plan: Plan::of(translated),
+                plan: translated.binding_plan(),
             };
             let dwords = t.user_data_dwords();
             if dwords > 0 {

@@ -1137,7 +1137,10 @@ void frag_main()
         float _3561 = _3560.w;
         bool _3563 = _3521 > 1.0f;
         precise float _246 = _3449 * _3561;
-        float _3567 = ((_3449 == 0.0f) || (_3561 == 0.0f)) ? 0.0f : _246;
+        // Vignette off: the picture is pulled toward the colour of row 0x220 by a curve (t +0xa0, 1-D) read at the
+        // pixel's distance from a centre (rows 0x230, 0x240), times row 0x220's w. Its weight is 0, so the colour
+        // stays the picture's (players asked for no vignette). The translation's: float _3567 = ((_3449 == 0.0f) || (_3561 == 0.0f)) ? 0.0f : _246;
+        float _3567 = 0.0f;
         uint _3589;
         uint _3590;
         uint _3591;

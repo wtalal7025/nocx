@@ -974,6 +974,56 @@ fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
     old
 }
 
+/// Appends bottom-level entries and their optional holds. The table and offsets have one
+/// item per bottom level; the hold lists and ranges contain only present values.
+fn live_parts<'a, I, B, L, S, R>(
+    items: I,
+    count: usize,
+) -> (Vec<u64>, Vec<u32>, Vec<B>, Vec<L>, Vec<S>, Vec<R>)
+where
+    I: IntoIterator<
+        Item = (
+            bool,
+            u64,
+            u64,
+            u32,
+            &'a B,
+            Option<&'a L>,
+            Option<&'a S>,
+            Option<&'a R>,
+        ),
+    >,
+    B: Clone + 'a,
+    L: Clone + 'a,
+    S: Clone + 'a,
+    R: Clone + 'a,
+{
+    let mut table = Vec::with_capacity(count * 2);
+    let mut offsets = Vec::with_capacity(count);
+    let mut buffers = Vec::with_capacity(count);
+    let mut leases = Vec::with_capacity(count);
+    let mut spans = Vec::with_capacity(count);
+    let mut ranges = Vec::with_capacity(count);
+    for (top, address, gpu, offset, buffer, lease, span, range) in items {
+        if top {
+            continue;
+        }
+        table.extend_from_slice(&[address, gpu]);
+        offsets.push(offset);
+        buffers.push(buffer.clone());
+        if let Some(lease) = lease {
+            leases.push(lease.clone());
+        }
+        if let Some(span) = span {
+            spans.push(span.clone());
+        }
+        if let Some(range) = range {
+            ranges.push(range.clone());
+        }
+    }
+    (table, offsets, buffers, leases, spans, ranges)
+}
+
 /// The bottom levels alive, as a top level's instance pass reads them: the table of (name,
 /// card address) in the order of the names (the two equal for a structure the title
 /// allocates; the pass puts a prebuilt one's card address in place of its title address),
@@ -1000,8 +1050,7 @@ static LIVE: Mutex<Option<(u64, Arc<Live>)>> = Mutex::new(None);
 /// since, else made here (the map is locked for the reading of its entries only).
 fn live() -> Arc<Live> {
     let mut kept = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    #[allow(clippy::type_complexity)]
-    let (at, live): (u64, Vec<(u64, u64, ID3D12Resource, Option<Arc<Range>>, Option<Arc<Lease>>, Option<Arc<Span>>)>) = {
+    let (at, table, offsets, mut buffers, leases, spans, ranges) = {
         let m = map();
         let at = BOTTOMS.load(Ordering::Relaxed);
         if let Some((made_at, live)) = kept.as_ref()
@@ -1009,27 +1058,36 @@ fn live() -> Arc<Live> {
         {
             return live.clone();
         }
-        let live = m
+        // Build the persistent arrays directly from the map. The old
+        // intermediate tuple Vec cloned every resource and Arc, then
+        // cloned the Arcs again into the arrays below.
+        let count = m.as_ref().map_or(0, |m| m.values().filter(|s| !s.top).count());
+        let items = m
             .as_ref()
-            .map(|m| {
-                m.iter()
-                    .filter(|(_, s)| !s.top)
-                    .map(|(&a, s)| (a, s.gpu, s.resource.clone(), s.range.clone(), s.lease.clone(), s.span.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        (at, live)
+            .into_iter()
+            .flat_map(|m| m.iter())
+            .map(|(&address, s)| {
+                (
+                    s.top,
+                    address,
+                    s.gpu,
+                    s.range.as_ref().map_or(NONE, |r| r.at as u32),
+                    &s.resource,
+                    s.lease.as_ref(),
+                    s.span.as_ref(),
+                    s.range.as_ref(),
+                )
+            });
+        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, count);
+        (at, table, offsets, buffers, leases, spans, ranges)
     };
     // (in the order of the title addresses: the map's)
-    let mut buffers: Vec<ID3D12Resource> = live.iter().map(|e| e.2.clone()).collect();
     buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
     buffers.dedup_by_key(|r| r.as_raw() as usize);
-    let leases = live.iter().filter_map(|e| e.4.clone()).collect();
-    let spans = live.iter().filter_map(|e| e.5.clone()).collect();
     let live = Arc::new(Live {
-        table: live.iter().flat_map(|e| [e.0, e.1]).collect(),
-        offsets: live.iter().map(|e| e.3.as_ref().map_or(NONE, |r| r.at as u32)).collect(),
-        ranges: Arc::new(live.iter().filter_map(|e| e.3.clone()).collect()),
+        table,
+        offsets,
+        ranges: Arc::new(ranges),
         holds: Arc::new(Holds { buffers, leases, spans }),
     });
     TABLES.fetch_add(1, Ordering::Relaxed);
@@ -2421,20 +2479,47 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
 fn size_job(ready: &Ready, job: &mut Job) {
     // SAFETY: a live buffer of ours; its address is only compared with null by the prebuild.
     let stand_in = unsafe { ready.empty.GetGPUVirtualAddress() };
-    let mut geometries = job.geometries.clone();
-    for g in job.transforms.iter().map(|t| t.0) {
-        geometries[g].Anonymous.Triangles.Transform3x4 = stand_in;
+    thread_local! {
+        static SAVED_ADDRS: std::cell::RefCell<(Vec<u64>, Vec<u64>, Vec<u64>)> =
+            const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
     }
-    for g in job.decodes.iter().map(|d| d.0) {
-        geometries[g].Anonymous.Triangles.IndexBuffer = stand_in;
-    }
-    for g in job.positions.iter().map(|p| p.0) {
-        geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
-    }
-    let instances = if job.top && job.count > 0 { stand_in } else { 0 };
-    let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &geometries, instances);
-    // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-    unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
+    SAVED_ADDRS.with_borrow_mut(|(st, sd, sp)| {
+        st.clear();
+        sd.clear();
+        sp.clear();
+        // Save and restore in reverse so duplicate indices stay intact without cloning `job.geometries`.
+        for t in &job.transforms {
+            // SAFETY: triangle union fields set for geometry `t.0` when `transforms` names it.
+            let orig = unsafe { job.geometries[t.0].Anonymous.Triangles.Transform3x4 };
+            st.push(orig);
+            job.geometries[t.0].Anonymous.Triangles.Transform3x4 = stand_in;
+        }
+        for d in &job.decodes {
+            let orig = unsafe { job.geometries[d.0].Anonymous.Triangles.IndexBuffer };
+            sd.push(orig);
+            job.geometries[d.0].Anonymous.Triangles.IndexBuffer = stand_in;
+        }
+        for p in &job.positions {
+            let orig = unsafe { job.geometries[p.0].Anonymous.Triangles.VertexBuffer.StartAddress };
+            sp.push(orig);
+            job.geometries[p.0].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
+        }
+        {
+            let instances = if job.top && job.count > 0 { stand_in } else { 0 };
+            let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &job.geometries, instances);
+            // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
+            unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
+        }
+        for (p, &orig) in job.positions.iter().zip(sp.iter()).rev() {
+            job.geometries[p.0].Anonymous.Triangles.VertexBuffer.StartAddress = orig;
+        }
+        for (d, &orig) in job.decodes.iter().zip(sd.iter()).rev() {
+            job.geometries[d.0].Anonymous.Triangles.IndexBuffer = orig;
+        }
+        for (t, &orig) in job.transforms.iter().zip(st.iter()).rev() {
+            job.geometries[t.0].Anonymous.Triangles.Transform3x4 = orig;
+        }
+    });
 }
 
 thread_local! {
@@ -2887,6 +2972,82 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     }
 }
 
+/// Takes the next entry for a job index from an index-sorted table list.
+#[inline]
+fn next_indexed<'a, T>(items: &'a [(usize, T)], cursor: &mut usize, index: usize) -> Option<&'a T> {
+    while items.get(*cursor).is_some_and(|(at, _)| *at < index) {
+        *cursor += 1;
+    }
+    let (at, item) = items.get(*cursor)?;
+    if *at != index {
+        return None;
+    }
+    *cursor += 1;
+    Some(item)
+}
+
+#[cfg(test)]
+mod indexed_table_tests {
+    use super::next_indexed;
+
+    #[test]
+    fn sorted_cursor_matches_linear_lookup_for_sparse_indices() {
+        let tables = [(1usize, 10usize), (4, 40), (7, 70)];
+        let mut cursor = 0;
+
+        for index in 0..9 {
+            let expected = tables
+                .iter()
+                .find(|(at, _)| *at == index)
+                .map(|(_, value)| value);
+            assert_eq!(next_indexed(&tables, &mut cursor, index), expected);
+        }
+        assert_eq!(cursor, tables.len());
+    }
+
+    #[test]
+    #[ignore = "microbenchmark; run in release mode with --ignored --nocapture"]
+    fn benchmark_sorted_table_cursor() {
+        use std::{hint::black_box, time::Instant};
+
+        for (jobs, rounds) in [(64usize, 1_000usize), (256, 250), (1_024, 50), (4_096, 5)] {
+            // Half the jobs have a table, matching a sparse set of top-level builds.
+            let tables: Vec<(usize, usize)> =
+                (0..jobs).step_by(2).map(|index| (index, index)).collect();
+
+            let begin = Instant::now();
+            for _ in 0..rounds {
+                for job in 0..jobs {
+                    black_box(
+                        tables
+                            .iter()
+                            .find(|(at, _)| *at == job)
+                            .map(|(_, value)| value),
+                    );
+                }
+            }
+            let linear = begin.elapsed();
+
+            let begin = Instant::now();
+            for _ in 0..rounds {
+                let mut cursor = 0;
+                for job in 0..jobs {
+                    black_box(next_indexed(&tables, &mut cursor, job));
+                }
+            }
+            let sorted = begin.elapsed();
+
+            println!(
+                "rt_table_lookup jobs={jobs} tables={} rounds={rounds} linear_find={:.2} ms sorted_cursor={:.2} ms speedup={:.2}x",
+                tables.len(),
+                linear.as_secs_f64() * 1_000.0,
+                sorted.as_secs_f64() * 1_000.0,
+                linear.as_secs_f64() / sorted.as_secs_f64().max(1e-9),
+            );
+        }
+    }
+}
+
 /// [`record`] on the host list `l`; whether a pass of ours ran.
 fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool) -> bool {
     let _zone = nocx_tracy::zone!("ray tracing: host structure builds recorded");
@@ -2962,8 +3123,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         });
     }
     // Top levels: the instances with host addresses, and each instance's copy in the top
-    // level's instance array.
-    let mut tables: Vec<(usize, ID3D12Resource, Arc<Holds>, Arc<Vec<Arc<Range>>>)> = Vec::new();
+    // level's instance array. Entries stay in job-index order for the cursor below.
+    type InstanceTable = (ID3D12Resource, Arc<Holds>, Arc<Vec<Arc<Range>>>);
+    let mut tables: Vec<(usize, InstanceTable)> = Vec::new();
     for (k, job) in jobs.iter_mut().enumerate() {
         // (an empty top level has its array too: a list recorded while it was empty binds it, and
         // may run after a build with instances)
@@ -3016,7 +3178,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         l.keep(&ready.counts);
         POS[X_ARRAYS].fetch_add(1, Ordering::Relaxed);
         passes = true;
-        tables.push((k, out.clone(), holds, ranges));
+        tables.push((k, (out.clone(), holds, ranges)));
         written.push(out);
     }
     if !written.is_empty() {
@@ -3050,8 +3212,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     #[allow(clippy::type_complexity)]
     let mut tops: Vec<(u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>)> = Vec::new();
     {
+        let mut table_cursor = 0;
         for (k, job) in jobs.iter_mut().enumerate() {
-            let instances = tables.iter().find(|t| t.0 == k);
+            let instances = next_indexed(&tables, &mut table_cursor, k);
             if job.top && job.count > 0 && job.array.is_none() {
                 // No room for its instance array (counted).
                 map().as_mut().and_then(|m| gone(m, job.dest));
@@ -3076,7 +3239,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 flags &= !0x20;
             }
             // SAFETY: a live buffer.
-            let instance_descs = instances.map_or(0, |t| unsafe { t.1.GetGPUVirtualAddress() });
+            let instance_descs = instances.map_or(0, |t| unsafe { t.0.GetGPUVirtualAddress() });
             let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
             let info = job.info;
             let updating = flags & 0x20 != 0;
@@ -3146,11 +3309,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             if let Some(lease) = &lease {
                 l.hold(Box::new(lease.clone()));
             }
-            let holds = instances.map(|t| t.2.clone());
+            let holds = instances.map(|t| t.1.clone());
             if let Some(h) = &holds {
                 keep_holds(l, h);
             }
-            let ranges = instances.map(|t| t.3.clone());
+            let ranges = instances.map(|t| t.2.clone());
             if let Some(r) = &ranges {
                 l.hold(Box::new(r.clone()));
             }
@@ -3296,12 +3459,15 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // One barrier for the builds and the copies of the positions: both read what shaders
     // wrote earlier on this list (skinned vertices), and a copy written again in place may
     // have been read by a dispatch before it.
-    let mut before = vec![uav_barrier()];
-    if let Some(p) = &post {
-        before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
-    }
+    let mut before = [uav_barrier(), D3D12_RESOURCE_BARRIER::default()];
+    let before_len = if let Some(p) = &post {
+        before[1] = transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        2
+    } else {
+        1
+    };
     // SAFETY: an open list; the post-build buffer is new, in the common state.
-    unsafe { l4.ResourceBarrier(&before) };
+    unsafe { l4.ResourceBarrier(&before[..before_len]) };
     l.used_pipeline("[layer: host ray-tracing builds]");
     // The copies of the positions, from what the builds read.
     if !writes.is_empty() {
@@ -3502,6 +3668,8 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, A
         let job = &jobs[*k];
         let geometries = job.geometries.len() as u32;
         let mut first = 0u32;
+        // SAFETY: an open list; the pool lives as long as the process.
+        unsafe { l.list.SetComputeRootUnorderedAccessView(4, copies.gpu + range.at) };
         for (g, d) in job.geometries.iter().enumerate() {
             let triangles = triangles_of(d);
             // SAFETY: triangle descriptions (`geometry` makes only those).
@@ -3543,7 +3711,6 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, A
                 l.list.SetComputeRootShaderResourceView(1, vb);
                 l.list.SetComputeRootShaderResourceView(2, ib);
                 l.list.SetComputeRootShaderResourceView(3, tf);
-                l.list.SetComputeRootUnorderedAccessView(4, copies.gpu + range.at);
                 l.list.Dispatch(groups, 1, 1);
             }
             first += triangles;
@@ -3897,11 +4064,8 @@ uint index_of(uint k) {
     }
     return ib.Load(ibias + 4u * k);
 }
-float3 placed(float3 p) {
+float3 placed(float3 p, float4 r0, float4 r1, float4 r2) {
     if (transform == 0u) return p;
-    float4 r0 = asfloat(tf.Load4(tbias));
-    float4 r1 = asfloat(tf.Load4(tbias + 16u));
-    float4 r2 = asfloat(tf.Load4(tbias + 32u));
     return float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
 }
 [numthreads(64, 1, 1)]
@@ -3911,11 +4075,19 @@ void main(uint3 id : SV_DispatchThreadID) {
         outb.Store(4u + 4u * geometry, first);
         if (geometry + 1u == geometries) outb.Store(8u + 4u * geometry, first + triangles);
     }
+    float4 r0 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 r1 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 r2 = float4(0.0, 0.0, 0.0, 0.0);
+    if (transform != 0u && id.x < triangles) {
+        r0 = asfloat(tf.Load4(tbias));
+        r1 = asfloat(tf.Load4(tbias + 16u));
+        r2 = asfloat(tf.Load4(tbias + 32u));
+    }
     uint area = 4u * (geometries + 2u);
     for (uint t = id.x; t < triangles; t += threads) {
-        float3 p0 = placed(vertex(index_of(3u * t)));
-        float3 p1 = placed(vertex(index_of(3u * t + 1u)));
-        float3 p2 = placed(vertex(index_of(3u * t + 2u)));
+        float3 p0 = placed(vertex(index_of(3u * t)), r0, r1, r2);
+        float3 p1 = placed(vertex(index_of(3u * t + 1u)), r0, r1, r2);
+        float3 p2 = placed(vertex(index_of(3u * t + 2u)), r0, r1, r2);
         uint at = area + 36u * (first + t);
         outb.Store3(at, asuint(p0));
         outb.Store3(at + 12u, asuint(p1));
@@ -4952,5 +5124,94 @@ pub(crate) fn report(frames: f64) {
     );
     if !examples.is_empty() {
         tracing::debug!("  host ray tracing, committed hits' samples (lanes since the last report):\n{}", examples.join("\n"));
+    }
+}
+
+#[cfg(test)]
+mod live_parts_tests {
+    use super::live_parts;
+
+    #[test]
+    fn live_parts_keeps_entry_arrays_aligned_and_filters_optional_holds() {
+        let buffers = [1u8, 2, 3, 4];
+        let leases = [10u8];
+        let spans = [20u8];
+        let ranges = [30u8, 40];
+        let items = [
+            (
+                true,
+                0x01,
+                0x101,
+                99,
+                &buffers[0],
+                Some(&leases[0]),
+                Some(&spans[0]),
+                Some(&ranges[0]),
+            ),
+            (false, 0x10, 0x110, 1, &buffers[1], None, None, None),
+            (
+                false,
+                0x20,
+                0x220,
+                2,
+                &buffers[2],
+                Some(&leases[0]),
+                None,
+                Some(&ranges[0]),
+            ),
+            (
+                false,
+                0x30,
+                0x330,
+                3,
+                &buffers[3],
+                None,
+                Some(&spans[0]),
+                Some(&ranges[1]),
+            ),
+        ];
+        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, 3);
+        assert_eq!(table, [0x10, 0x110, 0x20, 0x220, 0x30, 0x330]);
+        assert_eq!(offsets, [1, 2, 3]);
+        assert_eq!(buffers, [2, 3, 4]);
+        assert_eq!(leases, [10]);
+        assert_eq!(spans, [20]);
+        assert_eq!(ranges, [30, 40]);
+    }
+
+    #[test]
+    fn triangles_shader_hoists_transform_loads_and_compiles() {
+        use super::{D3DCompile, ID3DBlob, PCSTR, TRIANGLES, s};
+
+        let loop_pos = TRIANGLES.find("for (uint t = id.x;").expect("triangle loop present");
+        let (before_loop, in_loop) = TRIANGLES.split_at(loop_pos);
+        assert!(before_loop.contains("if (transform != 0u && id.x < triangles)"));
+        assert_eq!(before_loop.matches("tf.Load4(").count(), 3);
+        assert_eq!(in_loop.matches("tf.Load4(").count(), 0);
+
+        // Compile the built-in cs_5_1 shader via D3DCompile to verify syntax and
+        // register bindings without needing a GPU device.
+        let mut code: Option<ID3DBlob> = None;
+        let mut errors: Option<ID3DBlob> = None;
+        // SAFETY: static source string and entry/target literals live for the call.
+        let res = unsafe {
+            D3DCompile(
+                TRIANGLES.as_ptr().cast(),
+                TRIANGLES.len(),
+                PCSTR::null(),
+                None,
+                None,
+                s!("main"),
+                s!("cs_5_1"),
+                0,
+                0,
+                &mut code,
+                Some(&mut errors),
+            )
+        };
+        assert!(res.is_ok(), "TRIANGLES shader failed to compile: {res:?}");
+        let blob = code.expect("compiled DXBC blob");
+        // SAFETY: valid COM blob returned by D3DCompile.
+        assert!(unsafe { blob.GetBufferSize() } > 0);
     }
 }

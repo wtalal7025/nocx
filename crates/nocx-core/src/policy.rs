@@ -10,10 +10,18 @@ use std::path::{Component, Path, PathBuf};
 /// Marker file at the root of the source tree.
 pub const ROOT_MARKER: &str = ".nocx-root";
 
-/// The source tree this binary was compiled from.
-fn compiled_workspace_root() -> PathBuf {
+/// The source tree this binary was compiled from. Only a developer build
+/// knows it: a release binary must not embed its build path, and the
+/// `.nocx-root` marker check below still catches every source tree.
+#[cfg(debug_assertions)]
+fn compiled_workspace_root() -> Option<PathBuf> {
     // crates/nocx-core -> workspace root
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+    Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(".."))
+}
+
+#[cfg(not(debug_assertions))]
+fn compiled_workspace_root() -> Option<PathBuf> {
+    None
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -39,7 +47,8 @@ pub enum PolicyError {
 pub fn ensure_outside_repo(path: &Path) -> Result<(), PolicyError> {
     let resolved = resolve(path)?;
 
-    if let Ok(root) = std::fs::canonicalize(compiled_workspace_root())
+    if let Some(root) = compiled_workspace_root()
+        && let Ok(root) = std::fs::canonicalize(root)
         && root.join(ROOT_MARKER).is_file()
         && resolved.starts_with(&root)
     {

@@ -1797,6 +1797,9 @@ fn fallback_with_bindings(
         return PadState::default();
     }
     let driving = seat == VehicleSeat::Driver;
+    // At an aircraft's controls W A S D stay the stick (the nose and the roll, as the title's prompts picture it)
+    // and Shift and Ctrl are the triggers, the throttle and the brake; on foot's sprint keys do not click the stick.
+    let flying = seat == VehicleSeat::AircraftPilot;
     let handbrake_active = driving && !cinematic;
     let held = |vk: u8| {
         if mnk::is_mouse_button(vk) {
@@ -1823,7 +1826,7 @@ fn fallback_with_bindings(
     let mut buttons = b
         .buttons
         .iter()
-        .filter(|&&(vk, _)| !(driving && matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3)))
+        .filter(|&&(vk, _)| !((driving || flying) && matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3)))
         .filter(|&&(vk, bit)| !(handbrake_active && bit == X && is_handbrake_key(vk)))
         .fold(0, |all, &(vk, bit)| if held(vk) { all | bit } else { all });
     if handbrake_active && b.handbrake.iter().any(|&vk| held(vk)) {
@@ -1840,6 +1843,8 @@ fn fallback_with_bindings(
     let (left_trigger, right_trigger, left_y) = if driving {
         let pitch = f32::from(u8::from(held(0x10))) - f32::from(u8::from(held(0x11)));
         (lt.max(down), rt.max(up), pitch)
+    } else if flying {
+        (lt.max(f32::from(u8::from(held(0x11)))), rt.max(f32::from(u8::from(held(0x10)))), up - down)
     } else {
         (lt, rt, up - down)
     };
@@ -2243,6 +2248,14 @@ mod tests {
         // Cinematic camera in vehicle: Space sends X (Enable Auto Drive), not Handbrake A.
         let cinematic = fallback_with_bindings(&b, &space, VehicleSeat::Driver, true, false, None);
         assert_eq!(cinematic.buttons & (A | X), X);
+        // At an aircraft's controls Shift is the throttle and Ctrl the brake, W and S the nose, and neither clicks the stick.
+        let key = |vk: u8| [KeyState { scan_code: 0, code_point: 0, virtual_key: vk, dead_key: false }];
+        let throttle = fallback_with_bindings(&b, &key(0x10), VehicleSeat::AircraftPilot, false, false, None);
+        assert_eq!((throttle.right_trigger, throttle.buttons & LEFT_STICK), (1.0, 0));
+        let brake = fallback_with_bindings(&b, &key(0x11), VehicleSeat::AircraftPilot, false, false, None);
+        assert_eq!((brake.left_trigger, brake.buttons & LEFT_STICK), (1.0, 0));
+        let nose = fallback_with_bindings(&b, &key(b'W'), VehicleSeat::AircraftPilot, false, false, None);
+        assert_eq!((nose.left_y, nose.right_trigger), (1.0, 0.0));
     }
 
     #[test]

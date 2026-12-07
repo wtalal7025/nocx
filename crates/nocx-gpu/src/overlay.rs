@@ -189,17 +189,19 @@ struct Look {
     row: u32,
     /// A line around the panel.
     border: bool,
+    /// No panel behind the text: drawn on black, and only the text's pixels are copied out (F3's fps-only mode).
+    bare: bool,
 }
 
 impl Look {
     /// The settings menu's, at a whole scale.
     fn menu(scale: u32) -> Look {
-        Look { scale: scale as f32, margin: MARGIN, row: ROW_H, border: true }
+        Look { scale: scale as f32, margin: MARGIN, row: ROW_H, border: true, bare: false }
     }
 
     /// The corner panel's: closer set, with no line around it.
     fn corner(scale: f32) -> Look {
-        Look { scale, margin: 12, row: 22, border: false }
+        Look { scale, margin: 12, row: 22, border: false, bare: false }
     }
 
     /// A length before scaling, in the picture's pixels.
@@ -208,20 +210,57 @@ impl Look {
     }
 }
 
-// nocx's look, shared by the F10 menu and the F3 panel, as the launcher's: near-black panels, a red rim and picked
-// line, cyan values, orange figures fixed elsewhere, green "at once".
-const BACKGROUND: [u8; 3] = [14, 14, 16];
-const BORDER: [u8; 3] = [237, 28, 36];
-const TITLE_BAND: [u8; 3] = [31, 31, 35];
-const SELECTED_BAND: [u8; 3] = [92, 22, 28];
-const RULE: [u8; 3] = [50, 50, 55];
+// nocx's look, shared by the F10 menu and the F3 panel, as the launcher's: its Theme pick (NOCX_THEME): purple
+// (purple panels, magenta rim, sunset headings) or red (near-black panels, a red rim and headings).
+// Cyan values, orange figures fixed elsewhere, green "at once" in both.
+struct Palette {
+    background: [u8; 3],
+    border: [u8; 3],
+    title_band: [u8; 3],
+    selected_band: [u8; 3],
+    rule: [u8; 3],
+    heading: [u8; 3],
+    text: [u8; 3],
+    dim: [u8; 3],
+}
+
+const PURPLE: Palette = Palette {
+    background: [38, 16, 64],
+    border: [214, 51, 160],
+    title_band: [70, 32, 110],
+    selected_band: [150, 40, 125],
+    rule: [104, 56, 150],
+    heading: [255, 176, 84],
+    text: [246, 238, 250],
+    dim: [196, 172, 214],
+};
+
+const RED: Palette = Palette {
+    background: [14, 14, 16],
+    border: [237, 28, 36],
+    title_band: [31, 31, 35],
+    selected_band: [92, 22, 28],
+    rule: [50, 50, 55],
+    heading: [237, 28, 36],
+    text: [232, 232, 234],
+    dim: [140, 140, 148],
+};
+
+fn palette() -> &'static Palette {
+    static PICK: std::sync::OnceLock<&'static Palette> = std::sync::OnceLock::new();
+    PICK.get_or_init(|| match std::env::var("NOCX_THEME").ok().as_deref().map(str::trim) {
+        Some(t) if t.eq_ignore_ascii_case("red") => &RED,
+        _ => &PURPLE,
+    })
+}
+
 const MARK: [u8; 3] = [236, 236, 238];
 
 fn tone(tone: Tone) -> [u8; 3] {
     match tone {
-        Tone::Heading => [237, 28, 36],
-        Tone::Text => [232, 232, 234],
-        Tone::Dim => [140, 140, 148],
+        Tone::Heading => palette().heading,
+        Tone::Text => palette().text,
+        Tone::Dim => palette().dim,
         Tone::Value => [120, 220, 230],
         Tone::Fixed => [245, 140, 50],
         Tone::Now => [88, 200, 124],
@@ -281,7 +320,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
     let px = |v: u32| look.px(v);
     let (width, height) = (px(w).max(1), px(h).max(1));
     let one = px(1).max(1);
-    let mut pixels = vec![BACKGROUND; (width * height) as usize];
+    let mut pixels = vec![if look.bare { [0; 3] } else { palette().background }; (width * height) as usize];
     let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
         let (x0, x1) = (x0.min(width), x1.min(width));
         for y in y0..y1.min(height) {
@@ -292,10 +331,10 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         }
     };
     if look.border {
-        fill(0, 0, width, one, BORDER);
-        fill(0, height - one, width, height, BORDER);
-        fill(0, 0, one, height, BORDER);
-        fill(width - one, 0, width, height, BORDER);
+        fill(0, 0, width, one, palette().border);
+        fill(0, height - one, width, height, palette().border);
+        fill(0, 0, one, height, palette().border);
+        fill(width - one, 0, width, height, palette().border);
     }
     let mut y = top(panel, &look);
     // Text, drawn once the bands are down: column, top before scaling, the
@@ -305,18 +344,18 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         let rh = row_height(&row.band, &look);
         let (y0, y1) = (px(y), px(y + rh));
         match &row.band {
-            Band::Title => fill(one, y0, width - one, y1, TITLE_BAND),
-            Band::Selected => fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, SELECTED_BAND),
+            Band::Title => fill(one, y0, width - one, y1, palette().title_band),
+            Band::Selected => fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, palette().selected_band),
             Band::Rule => {
                 let line = px(y + rh / 2);
-                fill(px(look.margin), line, width - px(look.margin), line + one, RULE);
+                fill(px(look.margin), line, width - px(look.margin), line + one, palette().rule);
             }
             Band::Bars(bars) => {
                 // A baseline, and the bars standing on it in slots of three
                 // (two of bar, one of gap) before scaling.
                 let (left, right) = (look.margin, w - look.margin);
                 let base = y + rh - 1;
-                fill(px(left), px(base), px(right), y1, RULE);
+                fill(px(left), px(base), px(right), y1, palette().rule);
                 let shown = bars.len().min(((right - left) / 3) as usize);
                 let mut x = right - shown as u32 * 3;
                 for &(tall, tone_of) in &bars[bars.len() - shown..] {
@@ -331,7 +370,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 let (left, right) = (px(look.margin), px(w - look.margin));
                 let (top, bottom) = (px(y + 1), px(y + 1 + u32::from(*thick)));
                 let bottom = bottom.max(top + 1);
-                fill(left, top, right, bottom, RULE);
+                fill(left, top, right, bottom, palette().rule);
                 let along = |at: u64| left + (at * u64::from(right - left) / u64::from(u16::MAX)) as u32;
                 let mut at = 0u64;
                 for &(len, colour) in parts {
@@ -448,6 +487,9 @@ pub(crate) enum Texel {
     Rgba8,
     Bgra8,
     Rgb10a2,
+    /// Ten bits a channel, PQ on Rec.2020, for an HDR10 back buffer: display
+    /// values are placed at paper white.
+    Rgb10a2Pq,
     /// Four half floats; the colours are made linear.
     Rgba16f,
 }
@@ -509,6 +551,21 @@ pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch:
                         let v = ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30;
                         out.add(4 * x).cast::<u32>().write_unaligned(v);
                     }
+                    Texel::Rgb10a2Pq => {
+                        // The panel is drawn as SDR display values: decode
+                        // its sRGB, place them at paper white in Rec.2020, and
+                        // write the PQ code.
+                        let white = crate::hdr::paper_white();
+                        let (lr, lg, lb) = (linear(r), linear(g), linear(b));
+                        let code = |nits: f32| {
+                            (crate::hdr::pq_encode_nits(nits) * 1023.0).round().clamp(0.0, 1023.0) as u32
+                        };
+                        let r = (0.6274039 * lr + 0.3292830 * lg + 0.0433131 * lb) * white;
+                        let g = (0.0690973 * lr + 0.9195404 * lg + 0.0113623 * lb) * white;
+                        let b = (0.0163914 * lr + 0.0880133 * lg + 0.8955953 * lb) * white;
+                        let v = code(r) | code(g) << 10 | code(b) << 20 | 3 << 30;
+                        out.add(4 * x).cast::<u32>().write_unaligned(v);
+                    }
                     Texel::Rgba16f => {
                         let v = [half(linear(r)), half(linear(g)), half(linear(b)), half(1.0)];
                         out.add(8 * x).cast::<[u16; 4]>().write_unaligned(v);
@@ -558,6 +615,9 @@ mod copy {
         /// How far the picture stands in from the output's edges (the
         /// corner's panel).
         inset: u32,
+        /// A bare picture's text as runs of pixels (row, first, past last): only these are copied, so the frame
+        /// shows between the letters.
+        runs: Vec<(u32, u32, u32)>,
     }
 
     /// Between the corner's panel and the output's edges, before scaling.
@@ -602,6 +662,9 @@ mod copy {
         height: u32,
     ) -> Option<Vec<ID3D12Resource>> {
         let texel = texel(format)?;
+        // A ten-bit HDR10 back buffer holds PQ, so the panel's SDR values
+        // are placed at paper white instead of written as PQ codes.
+        let texel = if crate::hdr::hdr_active() && texel == Texel::Rgb10a2 { Texel::Rgb10a2Pq } else { texel };
         let buffers: Vec<ID3D12Resource> = PLACES
             .iter()
             .filter(|&&place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire))
@@ -627,14 +690,14 @@ mod copy {
         if drawn.as_ref().is_some_and(|d| d.output != output) {
             *drawn = None;
         }
-        let d = drawn.get_or_insert_with(|| Drawn { output, buffer: None, number: 0, inset: 0 });
+        let d = drawn.get_or_insert_with(|| Drawn { output, buffer: None, number: 0, inset: 0, runs: Vec::new() });
         let look_of = |panel: &Panel| match place {
             Place::Middle => {
                 let s = scale(panel, width, height);
                 (s > 0).then(|| Look::menu(s))
             }
             Place::Corner | Place::Top => {
-                let look = Look::corner(corner_scale(height));
+                let look = Look { bare: place == Place::Corner && super::perf::fps_only(), ..Look::corner(corner_scale(height)) };
                 let (w, h) = size(panel, &look);
                 (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(look)
             }
@@ -659,6 +722,24 @@ mod copy {
             d.buffer = Some((resource, footprint));
             d.number = number;
             d.inset = if place == Place::Middle { 0 } else { look.px(CORNER_INSET) };
+            d.runs.clear();
+            if look.bare {
+                for y in 0..picture.height {
+                    let row = &picture.pixels[(y * picture.width) as usize..((y + 1) * picture.width) as usize];
+                    let mut x = 0;
+                    while x < picture.width {
+                        if row[x as usize] == [0; 3] {
+                            x += 1;
+                            continue;
+                        }
+                        let start = x;
+                        while x < picture.width && row[x as usize] != [0; 3] {
+                            x += 1;
+                        }
+                        d.runs.push((y, start, x));
+                    }
+                }
+            }
         }
         let (buffer, footprint) = d.buffer.as_ref()?;
         let f = footprint.Footprint;
@@ -686,7 +767,15 @@ mod copy {
         // SAFETY: an open list; the back buffer is a copy destination and
         // holds the footprint at (x, y); the caller keeps the buffer until
         // the list has run.
-        unsafe { list.CopyTextureRegion(&to, x, y, 0, &from, None) };
+        if d.runs.is_empty() {
+            unsafe { list.CopyTextureRegion(&to, x, y, 0, &from, None) };
+        }
+        // ponytail: one copy per run of text pixels (a few hundred small copies); a blending draw if it ever shows.
+        for &(row, x0, x1) in &d.runs {
+            let src = D3D12_BOX { left: x0, top: row, front: 0, right: x1, bottom: row + 1, back: 1 };
+            // SAFETY: as above; the box lies inside the footprint.
+            unsafe { list.CopyTextureRegion(&to, x + x0, y + row, 0, &from, Some(&src)) };
+        }
         Some(buffer.clone())
     }
 }

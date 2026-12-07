@@ -7,6 +7,7 @@
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use windows::core::{GUID, HRESULT, Interface};
 
@@ -99,13 +100,21 @@ fn create(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Result
     Ok(api)
 }
 
+/// Whether frame generation is active right now (`dlssfg` or `xefg`): Anti-Lag 2 lacks FG frame-type signals
+/// and conflicts with frame-generation pacing when left running alongside it.
+fn fg_active() -> bool {
+    crate::dlssfg::generated_each() != 0 || crate::xefg::on()
+}
+
 /// For the overlay: asked for, and whether the driver took it.
 pub(crate) fn status() -> (bool, bool, u64) {
-    (wanted(), wanted() && api().is_some(), UPDATES.load(std::sync::atomic::Ordering::Relaxed))
+    let want = wanted() && !fg_active();
+    (want, want && api().is_some(), UPDATES.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The driver's per-frame updates so far (the overlay shows them growing while Anti-Lag 2 works).
 static UPDATES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PAUSED_FOR_FG: AtomicBool = AtomicBool::new(false);
 
 /// At the title's frame start: the SDK's per-frame update (the driver may wait here).
 pub fn frame_start() {
@@ -113,6 +122,17 @@ pub fn frame_start() {
         return;
     }
     if let Some(api) = api() {
+        if fg_active() {
+            if !PAUSED_FOR_FG.swap(true, Relaxed) {
+                let mut data = ApiDataV1 { size: 32, version: 1, mode: 2, control: std::ptr::null(), control_len: 0, max_fps: 0 };
+                let _ = api.update((&raw mut data).cast());
+            }
+            return;
+        }
+        if PAUSED_FOR_FG.swap(false, Relaxed) {
+            let mut data = ApiDataV1 { size: 32, version: 1, mode: 1, control: std::ptr::null(), control_len: 0, max_fps: 0 };
+            let _ = api.update((&raw mut data).cast());
+        }
         if api.update(std::ptr::null_mut()).is_ok() {
             UPDATES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }

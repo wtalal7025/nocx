@@ -154,9 +154,9 @@ extern "system" fn license_for_durables_async(
     block: *mut AsyncBlock,
 ) -> HRESULT {
     let id = text(store_id);
-    // Owned only on request (NOCX_OWNED_ADDONS=1): owned, the title loads the add-ons' content, which this
-    // install doesn't have, and stops in a system pause (map, menus, cutscenes and vehicles hung from 06.4 on).
-    let owned = std::env::var_os("NOCX_OWNED_ADDONS").is_some_and(|v| v == "1")
+    // Owned (NOCX_OWNED_ADDONS=0 turns it off): saves with the add-ons' items need them (makeup came out black,
+    // ammo and autosave broke without). Taken away in 06.9 for a map/menu hang that stayed without them too.
+    let owned = !std::env::var_os("NOCX_OWNED_ADDONS").is_some_and(|v| v == "0")
         && id.as_deref().is_some_and(|s| OWNED_DURABLES.contains(&s));
     tracing::info!(
         store_id = id.as_deref().unwrap_or_default(),

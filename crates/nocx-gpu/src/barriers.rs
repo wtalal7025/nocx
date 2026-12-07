@@ -284,13 +284,61 @@ pub(crate) fn state_layout(state: u32) -> u32 {
 /// (one of COPY_SOURCE, COPY_DEST, SHADER_RESOURCE) with no change of
 /// layout, by the specification's table of the accesses each layout is
 /// compatible with.
-fn holds(layout: u32, access: u32) -> bool {
+pub(crate) fn holds(layout: u32, access: u32) -> bool {
     match access {
         ACCESS_SHADER_RESOURCE => matches!(layout, 0 | 1 | 6 | 18 | 19 | 21),
         ACCESS_COPY_SOURCE => matches!(layout, 0 | 1 | 7 | 18 | 19 | 22),
         ACCESS_COPY_DEST => matches!(layout, 0 | 8 | 18 | 23),
         _ => false,
     }
+}
+
+/// Whether the barrier range `sub` (a `D3D12_BARRIER_SUBRESOURCE_RANGE`)
+/// covers flattened `subresource` of a texture of `shape = [mips, slices,
+/// planes]`.
+pub(crate) fn subresource_in_range(shape: [u32; 3], sub: [u32; 6], subresource: u32) -> bool {
+    let [mips, slices, planes] = shape;
+    let Some(total) = mips.checked_mul(slices).and_then(|n| n.checked_mul(planes)) else {
+        return false;
+    };
+    if subresource >= total {
+        return false;
+    }
+    if sub[1] == 0 {
+        return sub[0] == u32::MAX || sub[0] == subresource;
+    }
+    let mip = subresource % mips;
+    let slice = (subresource / mips) % slices;
+    let plane = subresource / (mips * slices);
+    mip >= sub[0]
+        && mip < sub[0].saturating_add(sub[1])
+        && slice >= sub[2]
+        && slice < sub[2].saturating_add(sub[3])
+        && plane >= sub[4]
+        && plane < sub[4].saturating_add(sub[5])
+}
+
+/// The layout flattened `subresource` is in, starting from `initial` and
+/// applying the barrier entries `(range, layout)` in recording order.
+/// `None` for a subresource the shape does not have.
+pub(crate) fn resolve_subresource_layout(
+    shape: [u32; 3],
+    initial: u32,
+    entries: impl IntoIterator<Item = ([u32; 6], u32)>,
+    subresource: u32,
+) -> Option<u32> {
+    let [mips, slices, planes] = shape;
+    let total = mips.checked_mul(slices)?.checked_mul(planes)?;
+    if subresource >= total {
+        return None;
+    }
+    let mut layout = initial;
+    for (sub, stated) in entries {
+        if subresource_in_range(shape, sub, subresource) {
+            layout = stated;
+        }
+    }
+    Some(layout)
 }
 
 /// The texture barriers that take host texture `texture` of a title
@@ -786,7 +834,9 @@ impl Read {
 
     fn keep(&mut self, g: Global) {
         self.orders_indirect |= g.orders_indirect();
-        self.kept.push(g);
+        if !self.kept.contains(&g) {
+            self.kept.push(g);
+        }
     }
 
     /// One entry of a group: kept, dropped, or made [`FULL`].
@@ -915,11 +965,11 @@ impl Wait {
     /// The global barrier it is: from the accesses that may have written
     /// what follows reads, to the access that follows.
     /// - After the clamp: its compute writes before; the fetch after.
-    /// - Before a copy: shader accesses before (copies before it waited
-    ///   behind them already); the copy after, named by its sync alone.
+    /// - Before a copy: earlier accesses, including copies and uploads
+    ///   recorded outside this helper; the copy after, named by its sync.
     /// - Between the two copies through a list buffer: the first copy's
     ///   read of a range the second writes.
-    /// - After a copy: its writes before; anything after.
+    /// - After a copy: its reads and writes before; anything after.
     /// - Before the dump's copies: anything before; the copies after.
     ///
     /// A global barrier whose access before is any (COMMON) has any after:
@@ -931,9 +981,9 @@ impl Wait {
                 sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT],
                 access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT],
             },
-            Wait::CopyBefore => Global { sync: [SYNC_ALL_SHADING, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
+            Wait::CopyBefore => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
             Wait::CopyBetween => Global { sync: [SYNC_COPY, SYNC_COPY], access: [ACCESS_COPY_SOURCE, ACCESS_COPY_DEST] },
-            Wait::CopyAfter => Global { sync: [SYNC_COPY, SYNC_ALL], access: [ACCESS_COPY_DEST, ACCESS_COMMON] },
+            Wait::CopyAfter => Global { sync: [SYNC_COPY, SYNC_ALL], access: [ACCESS_COPY_SOURCE | ACCESS_COPY_DEST, ACCESS_COMMON] },
             #[cfg(feature = "diagnostics")]
             Wait::Dump => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
         }
@@ -1046,6 +1096,18 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         }
         for (_, at, twin, sub) in read.twins.iter().filter(|t| !t.0) {
             list.twin_out(&read.copies[*at], twin, *sub);
+        }
+        // ponytail: experiment switch only (wrong results), measures what the title's global barriers cost.
+        static NO_GLOBAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static NO_SHADING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *NO_GLOBAL.get_or_init(|| std::env::var_os("NOCX_EXP_NO_GLOBAL").is_some_and(|v| v == "1")) {
+            read.kept.clear();
+        } else if *NO_SHADING.get_or_init(|| std::env::var_os("NOCX_EXP_NO_GLOBAL").is_some_and(|v| v == "2")) {
+            // Only shader-to-shader orderings dropped: indirect arguments, copies, all-syncs kept.
+            read.kept.retain(|g| {
+                let both = g.sync[0] | g.sync[1];
+                both & (SYNC_ALL | SYNC_EXECUTE_INDIRECT | SYNC_COPY) != 0 || g.access[1] == ACCESS_COMMON
+            });
         }
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             #[cfg(feature = "diagnostics")]
@@ -1602,5 +1664,32 @@ pub(crate) mod stats {
             c[SYNC_420],
             c[SYNC_418],
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subresource_takes_the_last_barrier_that_covers_it() {
+        // 4 mips x 3 slices x 1 plane.
+        let shape = [4, 3, 1];
+        let entries = [
+            (WHOLE, 6),
+            ([2, 0, 0, 0, 0, 0], 3),
+            ([1, 2, 1, 2, 0, 1], 8),
+            ([0, 0, 0, 0, 0, 0], 7),
+        ];
+        // Mip 2 of slice 0: the single-subresource barrier.
+        assert_eq!(resolve_subresource_layout(shape, 0, entries, 2), Some(3));
+        // Mip 1 of slice 2 (flattened 9): the range barrier.
+        assert_eq!(resolve_subresource_layout(shape, 0, entries, 9), Some(8));
+        // Subresource 0: the last barrier.
+        assert_eq!(resolve_subresource_layout(shape, 0, entries, 0), Some(7));
+        // A subresource no entry covers keeps the whole-texture state.
+        assert_eq!(resolve_subresource_layout(shape, 0, entries, 11), Some(6));
+        assert_eq!(resolve_subresource_layout(shape, 0, entries, 12), None);
+        assert!(!holds(3, ACCESS_COPY_SOURCE) && holds(7, ACCESS_COPY_SOURCE));
     }
 }

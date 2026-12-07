@@ -956,28 +956,51 @@ fn read_late(late: &Late, by_drain: bool) {
     }
 }
 
-/// Hands `late` to the texture thread, started at the first one. Without
-/// the thread the drain reads it.
+/// Hands `late` to a small pool of texture worker threads (started on first
+/// use) so streamed textures detile across cores ahead of submissions.
 fn send_late(late: &Arc<Late>) {
-    static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Arc<Late>>>>> = OnceLock::new();
-    let thread = THREAD.get_or_init(|| {
-        let (send, receive) = std::sync::mpsc::channel::<Arc<Late>>();
-        let work = move || {
-            crate::host::frame_thread();
-            for late in receive {
-                read_late(&late, false);
-            }
-        };
-        match std::thread::Builder::new().name("nocx-textures".into()).spawn(work) {
-            Ok(_) => Some(Mutex::new(send)),
-            Err(e) => {
-                tracing::warn!("texture events: no texture thread, the drains read the textures' bytes: {e}");
-                None
+    struct Pool {
+        queue: Mutex<std::collections::VecDeque<Arc<Late>>>,
+        more: std::sync::Condvar,
+    }
+    static POOL: OnceLock<Option<Arc<Pool>>> = OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let pool = Arc::new(Pool {
+            queue: Mutex::new(std::collections::VecDeque::new()),
+            more: std::sync::Condvar::new(),
+        });
+        let mut started = 0usize;
+        for i in 0..4 {
+            let p = pool.clone();
+            let work = move || {
+                crate::host::frame_thread();
+                loop {
+                    let next = {
+                        let mut q = p.queue.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if let Some(item) = q.pop_front() {
+                                break item;
+                            }
+                            q = p.more.wait(q).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    read_late(&next, false);
+                }
+            };
+            match std::thread::Builder::new().name(format!("nocx-textures-{i}")).spawn(work) {
+                Ok(_) => started += 1,
+                Err(e) if started == 0 => {
+                    tracing::warn!("texture events: no texture thread, the drains read the textures' bytes: {e}");
+                    return None;
+                }
+                Err(_) => break,
             }
         }
+        Some(pool)
     });
-    if let Some(send) = thread {
-        let _ = send.lock().unwrap_or_else(|e| e.into_inner()).send(late.clone());
+    if let Some(pool) = pool {
+        pool.queue.lock().unwrap_or_else(|e| e.into_inner()).push_back(late.clone());
+        pool.more.notify_one();
     }
 }
 
@@ -2192,6 +2215,7 @@ pub(crate) fn due() -> Vec<u64> {
 /// the frame then, the slot and the texture.
 static LINGER: Mutex<Vec<(u64, u64, u64, Arc<Hosted>)>> = Mutex::new(Vec::new());
 static LINGERING: AtomicU64 = AtomicU64::new(0);
+static LINGER_NEXT_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Frames a slot keeps a released texture: the title's own wait between a
 /// range's last view and its free (`g_frame_render_counter + 2`).
@@ -2209,8 +2233,28 @@ const LINGER_FRAMES: u64 = 2;
 /// [`LINGER_FRAMES`] frames have gone by ([`lingered`]).
 pub(crate) fn linger(handle: u64, hosted: Arc<Hosted>, number: u64) {
     add(LINGER_BEGUN, 1);
-    LINGER.lock().unwrap_or_else(|e| e.into_inner()).push((number, crate::frame::current(), handle, hosted));
+    let frame = crate::frame::current();
+    let mut all = LINGER.lock().unwrap_or_else(|e| e.into_inner());
+    all.push((number, frame, handle, hosted));
+    LINGER_NEXT_FRAME.fetch_min(frame + LINGER_FRAMES, std::sync::atomic::Ordering::AcqRel);
     LINGERING.fetch_add(1, Relaxed);
+}
+
+/// Batched [`linger`] for all unbinds in one drain, taking `LINGER` once.
+pub(crate) fn linger_batch(unbind: Vec<(u64, Arc<Hosted>)>, number: u64) {
+    if unbind.is_empty() {
+        return;
+    }
+    let count = unbind.len() as u64;
+    add(LINGER_BEGUN, count);
+    let frame = crate::frame::current();
+    let mut all = LINGER.lock().unwrap_or_else(|e| e.into_inner());
+    all.reserve(unbind.len());
+    for (handle, hosted) in unbind {
+        all.push((number, frame, handle, hosted));
+    }
+    LINGER_NEXT_FRAME.fetch_min(frame + LINGER_FRAMES, std::sync::atomic::Ordering::AcqRel);
+    LINGERING.fetch_add(count, Relaxed);
 }
 
 /// The slots of [`linger`] whose time is over (`finished`: the last
@@ -2225,6 +2269,9 @@ pub(crate) fn lingered(finished: u64) -> Vec<(u64, Arc<Hosted>)> {
         return Vec::new();
     }
     let frame = crate::frame::current();
+    if frame < LINGER_NEXT_FRAME.load(std::sync::atomic::Ordering::Acquire) {
+        return Vec::new();
+    }
     let holding = (HOLDING.load(Relaxed) > 0).then(held);
     let mut over = Vec::new();
     {
@@ -2232,6 +2279,7 @@ pub(crate) fn lingered(finished: u64) -> Vec<(u64, Arc<Hosted>)> {
         // A freed slot held on it stays until its hold ends ([`freed_held`]).
         let freed_holding = (FREED_COUNT.load(Relaxed) > 0).then(freed);
         let freed_held = |handle: &u64| freed_holding.as_ref().is_some_and(|f| f.contains_key(handle));
+        let mut next_frame = u64::MAX;
         let mut i = 0;
         while i < all.len() {
             let (number, since, handle, _) = &all[i];
@@ -2243,9 +2291,11 @@ pub(crate) fn lingered(finished: u64) -> Vec<(u64, Arc<Hosted>)> {
                 let (_, _, handle, hosted) = all.swap_remove(i);
                 over.push((handle, hosted));
             } else {
+                next_frame = next_frame.min(*since + LINGER_FRAMES);
                 i += 1;
             }
         }
+        LINGER_NEXT_FRAME.store(next_frame, std::sync::atomic::Ordering::Release);
     }
     drop(holding);
     if over.is_empty() {
@@ -3638,8 +3688,16 @@ pub(crate) fn take() -> Option<Drained> {
             let unread = |p: &&Pending| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading);
             q.uploads.iter().filter(unread).map(|p| p.late.clone()).collect()
         });
-        for late in &unread {
-            read_late(late, true);
+        if unread.len() >= 2 {
+            let jobs: Vec<Box<dyn FnOnce() + Send>> = unread
+                .into_iter()
+                .map(|late| Box::new(move || read_late(&late, true)) as Box<dyn FnOnce() + Send>)
+                .collect();
+            crate::shadow::wide_run(jobs);
+        } else {
+            for late in &unread {
+                read_late(late, true);
+            }
         }
         let taken = with_queue(|q| {
             if q.uploads.iter().any(|p| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading)) {

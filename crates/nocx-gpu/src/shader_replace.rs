@@ -230,7 +230,14 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "views"));
     let (interfaces, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "interface"));
+    // `NOCX_VIGNETTE=on`: the vignette is off by default (the final pass's replacement draws none); its variant
+    // with the title's vignette is in `vignette\` beside it and is read in its place.
+    let vignette = std::env::var("NOCX_VIGNETTE").is_ok_and(|v| v == "on" || v == "1");
     for path in paths {
+        let path = match path.file_name() {
+            Some(name) if vignette && dir.join("vignette").join(name).is_file() => dir.join("vignette").join(name),
+            _ => path,
+        };
         match load(&path) {
             Ok((key, file)) => {
                 files.insert(key, file);

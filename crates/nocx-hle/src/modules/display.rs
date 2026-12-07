@@ -71,6 +71,12 @@ extern "system" fn try_enable_hdr(_: This, preference: u32, info: *mut c_void) -
         tracing::info!(preference, min, max, max_full, "HDR mode: enabled (HDR10)");
         return 1;
     }
+    if nocx_gpu::hdr::hdr_enabled() && !info.is_null() {
+        // HDR asked for but the display is not in HDR: the title may read this anyway, and a struct left at zero
+        // breaks its tone mapping (only with HDR asked, so the plain SDR path stays as it was).
+        // SAFETY: title-provided out struct of 3 f32s.
+        unsafe { info.cast::<[f32; 3]>().write([0.0, 100.0, 100.0]) };
+    }
     tracing::debug!(preference, "HDR mode: disabled (SDR presentation)");
     2
 }

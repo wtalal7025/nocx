@@ -312,9 +312,15 @@ pub(crate) fn swap_chain(
     let mut props = Properties::default();
     // SAFETY: a made context and room for the answer.
     unsafe { (api.properties)(fg, &mut props) };
-    let interpolated = (asked() - 1).min(props.max_supported_interpolations.max(1));
+    // `NOCX_XESS_FG_UNCAPPED=1` (the launcher's OptiScaler picks): the multiplier asked is set beyond the card's
+    // own limit; OptiScaler's XeFG takes it (its MFG unlock).
+    let uncapped = std::env::var_os("NOCX_XESS_FG_UNCAPPED").is_some_and(|v| v == "1");
+    let interpolated = if uncapped { asked() - 1 } else { (asked() - 1).min(props.max_supported_interpolations.max(1)) };
     // SAFETY: as above.
-    unsafe { (api.set_interpolated)(fg, interpolated) };
+    let set = unsafe { (api.set_interpolated)(fg, interpolated) };
+    if set != SUCCESS {
+        tracing::warn!(code = set, interpolated, "XeSS frame generation: the multiplier was refused");
+    }
     tracing::info!(
         version = VERSION.get().map_or("?", String::as_str),
         asked = asked(),
@@ -521,7 +527,8 @@ pub(crate) const HUDLESS_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(0x4
 /// A texture like the back buffer `back` (its size and format, no other use), made once per size and format.
 pub(crate) fn hudless_like(device: &ID3D12Device, back: &ID3D12Resource) -> Option<ID3D12Resource> {
     use windows::Win32::Graphics::Direct3D12::{
-        D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
+        D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
     };
     // SAFETY: a live resource.
     let mut desc = unsafe { back.GetDesc() };
@@ -529,7 +536,7 @@ pub(crate) fn hudless_like(device: &ID3D12Device, back: &ID3D12Resource) -> Opti
     if let Some((texture, ..)) = slot.as_ref().filter(|(_, w, h, f)| (*w, *h, *f) == (desc.Width, desc.Height, desc.Format.0)) {
         return Some(texture.clone());
     }
-    desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     desc.Alignment = 0;
     let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
     let mut made: Option<ID3D12Resource> = None;

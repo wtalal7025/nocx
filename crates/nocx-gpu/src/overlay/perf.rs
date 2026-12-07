@@ -36,15 +36,22 @@ fn toggles() -> u32 {
     TOGGLES.load(Ordering::Acquire)
 }
 
-/// Shows the panel if it is hidden, hides it if it shows.
+/// F3: the full panel, then the frame rate alone, then nothing, and around again. [`TOGGLES`] counts the presses
+/// (the panel's state is its count modulo 3: 0 hidden, 1 full, 2 frame rate only; a sampler is made again at each
+/// change of count).
 pub fn toggle() {
     toggles();
     // Under the sampler's lock, so that a panel being made as it is hidden
     // is not shown after.
     let _sampler = sampler::lock();
-    if TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1) % 2 == 0 {
+    if TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1) % 3 == 0 {
         super::hide_corner();
     }
+}
+
+/// The panel shows the frame rate alone.
+pub(super) fn fps_only() -> bool {
+    TOGGLES.load(Ordering::Acquire) % 3 == 2
 }
 
 /// Swap chain presents so far, on either path (the title's frames, and
@@ -126,12 +133,12 @@ mod sampler {
     /// One of the title's frames reached the host's present (on either
     /// path).
     pub(crate) fn frame() {
-        if toggles() % 2 == 0 {
+        if toggles() % 3 == 0 {
             return;
         }
         let mut held = lock();
         let t = TOGGLES.load(Ordering::Acquire);
-        if t % 2 == 0 {
+        if t % 3 == 0 {
             return;
         }
         let now = Instant::now();
@@ -393,6 +400,12 @@ mod sampler {
                 head.push(span(0, "-", Tone::Dim));
                 head.push(span(3, "fps", Tone::Dim));
             }
+            if super::fps_only() {
+                // The number and "fps" only: no frame time, sized to the text (drawn with nothing behind it).
+                head.retain(|s| !s.text.ends_with(" ms"));
+                let columns = head.iter().map(|s| s.column + s.text.chars().count() as u16 * 2).max().unwrap_or(8);
+                return Panel { columns, rows: vec![Row { band: Band::Head, spans: head }] };
+            }
             let mut rows = Vec::new();
             // nocx F3 layout: names in cyan with their figures in orange, then the FPS line in pink and white.
             let host = crate::host::host();
@@ -515,6 +528,9 @@ mod sampler {
             (false, true) => ("IDLE", Tone::Dim),
             (false, false) => ("OFF", Tone::Dim),
         };
+        if let Some(console) = std::env::var("NOCX_CONSOLE_SHOWN").ok() {
+            rows.push(line("PROFILE", console, Tone::Value));
+        }
         rows.push(line("RT", rt_line.0, rt_line.1));
         // Upscaler: who upscales and which version runs. The title's own FSR call is answered by AMD's PC
         // runtime too (its version shows), so "GAME" means the title picked it, not that the console's runs.
@@ -554,7 +570,11 @@ mod sampler {
                 (format!("XESS FG {v} {shown}X"), Tone::Rgb(GENERATED))
             }
             _ if crate::xefg::on() => ("XESS FG WAITING".to_owned(), Tone::Dim),
-            Some(crate::dlssfg::Generator::Dlss) if each > 0 => (format!("DLSS {}X", each + 1), Tone::Rgb(GENERATED)),
+            // NOCX_FG_LABEL: the launcher names a DLSS-G stand-in (ANR through OptiScaler) so the panel does not say DLSS.
+            Some(crate::dlssfg::Generator::Dlss) if each > 0 => {
+                let name = std::env::var("NOCX_FG_LABEL").unwrap_or_else(|_| "DLSS".to_owned());
+                (format!("{} {}X", name.to_uppercase(), each + 1), Tone::Rgb(GENERATED))
+            }
             Some(_) if each > 0 => {
                 let v = crate::dlssfg::fsr_version();
                 (format!("FSR {} ({v}) {}X", major(&v), each + 1), Tone::Rgb(GENERATED))

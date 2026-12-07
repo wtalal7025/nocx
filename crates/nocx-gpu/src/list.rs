@@ -142,15 +142,42 @@ struct Part {
 const _: () = assert!(offset_of!(List, put) == 0x18);
 const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
 
+static STATE_LOCK_TSC: crate::prof::Counter = crate::prof::Counter::new(0);
+static STATE_BODY_TSC: crate::prof::Counter = crate::prof::Counter::new(0);
+static STATE_CALLS: crate::prof::Counter = crate::prof::Counter::new(0);
+
+#[inline]
+fn rdtsc_now() -> u64 {
+    crate::prof::tsc()
+}
+
+pub(crate) fn take_state_profile() -> (u64, u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        STATE_LOCK_TSC.swap(0, Relaxed),
+        STATE_BODY_TSC.swap(0, Relaxed),
+        STATE_CALLS.swap(0, Relaxed),
+    )
+}
+
 /// Runs `f` with the host list and draw state of a title list, if there
 /// is a host GPU.
+#[inline(always)]
 pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
     let Some(list) = host_list(this) else { return };
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
+    let t0 = rdtsc_now();
     // SAFETY: the title passes one of our lists.
     let state = unsafe { &(*this.cast::<List>()).state };
-    f(list, &mut state.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+    let t1 = rdtsc_now();
+    f(list, &mut guard);
+    let t2 = rdtsc_now();
+    use std::sync::atomic::Ordering::Relaxed;
+    STATE_LOCK_TSC.fetch_add(t1.wrapping_sub(t0), Relaxed);
+    STATE_BODY_TSC.fetch_add(t2.wrapping_sub(t1), Relaxed);
+    STATE_CALLS.fetch_add(1, Relaxed);
     #[cfg(feature = "diagnostics")]
     crate::copystat::recorded(started);
 }
@@ -188,6 +215,7 @@ pub(crate) fn host_parts(this: This) -> Vec<usize> {
 }
 
 /// The host list behind a title list, if there is a host GPU.
+#[inline(always)]
 pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
     if this.is_null() {
         return None;
@@ -325,41 +353,344 @@ fn spare_list() -> Option<crate::host::HostList> {
 /// what they held is let go, as before, and the host lists are given back
 /// (their allocators with them) and kept for [`fresh_list`] and
 /// [`spare_list`].
-pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
-    for (i, Detached { host, _uploads, _state }) in lists.into_iter().enumerate() {
-        // The descriptor slots and the upload memory its commands named
-        // (the state cleared as dropping it did, and kept for another).
-        if let Some(mut state) = _state {
-            state.clear();
-            let mut spare = SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner());
-            if spare.len() < IDLE_MOST.0 {
-                spare.push(state);
-            }
-        }
-        drop(_uploads);
-        if !ran.contains(&i) {
-            #[cfg(feature = "diagnostics")]
-            crate::copystat::add(crate::copystat::C::HostListsNotRun, 1);
-            continue;
-        }
-        if IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.len() >= IDLE_MOST.0 {
-            #[cfg(feature = "diagnostics")]
-            crate::copystat::add(crate::copystat::C::HostListsOver, 1);
-            continue;
-        }
-        // As the title's reset does: what the list kept for its commands
-        // goes; and its allocators' leases.
-        host.release();
-        let bytes = host.scratch_kept();
-        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-        if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
-            idle.0.push(Idle(host, bytes));
-            idle.1 += bytes;
-        } else {
-            #[cfg(feature = "diagnostics")]
-            crate::copystat::add(crate::copystat::C::HostListsOver, 1);
+static LAND_PARTS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+pub(crate) fn take_land_profile() -> [u64; 4] {
+    use std::sync::atomic::Ordering::Relaxed;
+    std::array::from_fn(|i| LAND_PARTS[i].swap(0, Relaxed))
+}
+
+struct RecycleWorkerSlot {
+    epoch: u64,
+    idle_full: bool,
+    input: Vec<(Detached, bool)>,
+    states: Vec<crate::draw::State>,
+    hosts: Vec<(crate::host::HostList, u64)>,
+    dyn_ranges: Vec<(usize, u32, u32)>,
+    live_serials: Vec<u64>,
+    chunks: crate::host::ScratchChunks,
+    leases: Vec<crate::allocators::Lease>,
+    done: bool,
+}
+
+// SAFETY: `HostList` / `Detached` wrap free-threaded D3D12 objects, already
+// sent across threads by `Idle` and `Detached`.
+unsafe impl Send for RecycleWorkerSlot {}
+
+impl RecycleWorkerSlot {
+    const fn new() -> Self {
+        Self {
+            epoch: 0,
+            idle_full: false,
+            input: Vec::new(),
+            states: Vec::new(),
+            hosts: Vec::new(),
+            dyn_ranges: Vec::new(),
+            live_serials: Vec::new(),
+            chunks: crate::host::ScratchChunks::new(),
+            leases: Vec::new(),
+            done: false,
         }
     }
+}
+
+const RECYCLE_WORKERS_N: usize = 2;
+
+static RECYCLE_SLOTS: [std::sync::Mutex<RecycleWorkerSlot>; RECYCLE_WORKERS_N] = [
+    const { std::sync::Mutex::new(RecycleWorkerSlot::new()) },
+    const { std::sync::Mutex::new(RecycleWorkerSlot::new()) },
+];
+static RECYCLE_WAKE: std::sync::Condvar = std::sync::Condvar::new();
+static RECYCLE_DONE: std::sync::Condvar = std::sync::Condvar::new();
+static RECYCLE_WORKERS: std::sync::Once = std::sync::Once::new();
+static RECYCLE_PAR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn recycle_item(
+    Detached { host, _uploads, _state }: Detached,
+    did_run: bool,
+    idle_full: bool,
+    cleared_states: &mut Vec<crate::draw::State>,
+    idle_hosts: &mut Vec<(crate::host::HostList, u64)>,
+    dyn_ranges: &mut Vec<(usize, u32, u32)>,
+    live_serials: &mut Vec<u64>,
+    chunks: &mut crate::host::ScratchChunks,
+    leases: &mut Vec<crate::allocators::Lease>,
+) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if let Some(mut state) = _state {
+        let t0 = std::time::Instant::now();
+        state.clear_batched(dyn_ranges, live_serials);
+        LAND_PARTS[0].fetch_add(t0.elapsed().as_micros() as u64, Relaxed);
+        cleared_states.push(state);
+    }
+    {
+        let t1 = std::time::Instant::now();
+        drop(_uploads);
+        LAND_PARTS[1].fetch_add(t1.elapsed().as_micros() as u64, Relaxed);
+    }
+    if !did_run {
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::add(crate::copystat::C::HostListsNotRun, 1);
+        return;
+    }
+    if idle_full {
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::add(crate::copystat::C::HostListsOver, 1);
+        return;
+    }
+    let t2 = std::time::Instant::now();
+    let bytes = host.release_batched(chunks, leases);
+    LAND_PARTS[2].fetch_add(t2.elapsed().as_micros() as u64, Relaxed);
+    idle_hosts.push((host, bytes));
+}
+
+fn ensure_recycle_workers() {
+    RECYCLE_WORKERS.call_once(|| {
+        for wid in 0..RECYCLE_WORKERS_N {
+            let _ = std::thread::Builder::new()
+                .name(format!("nocx-recycle-{wid}"))
+                .spawn(move || {
+                    let mut seen_epoch = 0u64;
+                    loop {
+                        let (
+                            epoch,
+                            idle_full,
+                            mut items,
+                            mut states,
+                            mut hosts,
+                            mut dyn_ranges,
+                            mut live_serials,
+                            mut chunks,
+                            mut leases,
+                        ) = {
+                            let mut slot = RECYCLE_SLOTS[wid].lock().unwrap_or_else(|e| e.into_inner());
+                            while slot.epoch == seen_epoch {
+                                slot = RECYCLE_WAKE.wait(slot).unwrap_or_else(|e| e.into_inner());
+                            }
+                            seen_epoch = slot.epoch;
+                            (
+                                slot.epoch,
+                                slot.idle_full,
+                                std::mem::take(&mut slot.input),
+                                std::mem::take(&mut slot.states),
+                                std::mem::take(&mut slot.hosts),
+                                std::mem::take(&mut slot.dyn_ranges),
+                                std::mem::take(&mut slot.live_serials),
+                                std::mem::take(&mut slot.chunks),
+                                std::mem::take(&mut slot.leases),
+                            )
+                        };
+                        states.clear();
+                        hosts.clear();
+                        dyn_ranges.clear();
+                        live_serials.clear();
+                        leases.clear();
+                        for (det, did_run) in items.drain(..) {
+                            recycle_item(
+                                det,
+                                did_run,
+                                idle_full,
+                                &mut states,
+                                &mut hosts,
+                                &mut dyn_ranges,
+                                &mut live_serials,
+                                &mut chunks,
+                                &mut leases,
+                            );
+                        }
+                        let mut slot = RECYCLE_SLOTS[wid].lock().unwrap_or_else(|e| e.into_inner());
+                        slot.input = items;
+                        slot.states = states;
+                        slot.hosts = hosts;
+                        slot.dyn_ranges = dyn_ranges;
+                        slot.live_serials = live_serials;
+                        slot.chunks = chunks;
+                        slot.leases = leases;
+                        if slot.epoch == epoch {
+                            slot.done = true;
+                        }
+                        RECYCLE_DONE.notify_all();
+                    }
+                });
+        }
+    });
+}
+
+pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
+    let n = lists.len();
+    if n == 0 {
+        return;
+    }
+    thread_local! {
+        static RAN_MASK: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    RAN_MASK.with_borrow_mut(|ran_mask| {
+        ran_mask.clear();
+        ran_mask.resize(n, false);
+        for &r in ran {
+            if let Some(b) = ran_mask.get_mut(r) {
+                *b = true;
+            }
+        }
+        recycle_pairs(lists.into_iter().zip(ran_mask.iter().copied()));
+    });
+}
+
+pub(crate) fn recycle_many(batches: Vec<(Vec<Detached>, Vec<usize>)>) {
+    let total: usize = batches.iter().map(|(l, _)| l.len()).sum();
+    if total == 0 {
+        return;
+    }
+    thread_local! {
+        static PAIRS: std::cell::RefCell<Vec<(Detached, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+        static RAN_MASK: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    PAIRS.with_borrow_mut(|pairs| {
+        RAN_MASK.with_borrow_mut(|ran_mask| {
+            pairs.clear();
+            for (lists, ran) in batches {
+                let n = lists.len();
+                ran_mask.clear();
+                ran_mask.resize(n, false);
+                for r in ran {
+                    if let Some(b) = ran_mask.get_mut(r) {
+                        *b = true;
+                    }
+                }
+                pairs.extend(lists.into_iter().zip(ran_mask.iter().copied()));
+            }
+            recycle_pairs(pairs.drain(..));
+        });
+    });
+}
+
+fn recycle_pairs<I>(items: I)
+where
+    I: IntoIterator<Item = (Detached, bool)>,
+    I::IntoIter: ExactSizeIterator,
+{
+    let mut iter = items.into_iter();
+    let n = iter.len();
+    if n == 0 {
+        return;
+    }
+    let mut cleared_states: Vec<crate::draw::State> = Vec::with_capacity(n);
+    let mut idle_hosts: Vec<(crate::host::HostList, u64)> = Vec::new();
+    let mut dyn_ranges: Vec<(usize, u32, u32)> = Vec::new();
+    let mut live_serials: Vec<u64> = Vec::new();
+    let mut chunks = crate::host::ScratchChunks::new();
+    let mut leases: Vec<crate::allocators::Lease> = Vec::new();
+    let idle_full = {
+        let idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        idle.0.len() >= IDLE_MOST.0 || idle.1 >= IDLE_MOST.1
+    };
+    if n < 4 {
+        for (det, did_run) in iter {
+            recycle_item(
+                det,
+                did_run,
+                idle_full,
+                &mut cleared_states,
+                &mut idle_hosts,
+                &mut dyn_ranges,
+                &mut live_serials,
+                &mut chunks,
+                &mut leases,
+            );
+        }
+    } else if let Ok(_par_guard) = RECYCLE_PAR_LOCK.try_lock() {
+        ensure_recycle_workers();
+        let workers = RECYCLE_WORKERS_N;
+        let chunk = n.div_ceil(workers + 1);
+        for wid in 0..workers {
+            let mut slot = RECYCLE_SLOTS[wid].lock().unwrap_or_else(|e| e.into_inner());
+            slot.input.clear();
+            for _ in 0..chunk {
+                let Some(pair) = iter.next() else { break };
+                slot.input.push(pair);
+            }
+            slot.idle_full = idle_full;
+            slot.done = false;
+            slot.epoch = slot.epoch.wrapping_add(1);
+        }
+        RECYCLE_WAKE.notify_all();
+        for (det, did_run) in iter {
+            recycle_item(
+                det,
+                did_run,
+                idle_full,
+                &mut cleared_states,
+                &mut idle_hosts,
+                &mut dyn_ranges,
+                &mut live_serials,
+                &mut chunks,
+                &mut leases,
+            );
+        }
+        let t_join = std::time::Instant::now();
+        for wid in 0..workers {
+            let mut slot = RECYCLE_SLOTS[wid].lock().unwrap_or_else(|e| e.into_inner());
+            while !slot.done {
+                slot = RECYCLE_DONE.wait(slot).unwrap_or_else(|e| e.into_inner());
+            }
+            cleared_states.append(&mut slot.states);
+            idle_hosts.append(&mut slot.hosts);
+            dyn_ranges.append(&mut slot.dyn_ranges);
+            live_serials.append(&mut slot.live_serials);
+            chunks.append(&mut slot.chunks);
+            leases.append(&mut slot.leases);
+        }
+        LAND_PARTS[3].fetch_add(t_join.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        for (det, did_run) in iter {
+            recycle_item(
+                det,
+                did_run,
+                idle_full,
+                &mut cleared_states,
+                &mut idle_hosts,
+                &mut dyn_ranges,
+                &mut live_serials,
+                &mut chunks,
+                &mut leases,
+            );
+        }
+    }
+    let t_clear = std::time::Instant::now();
+    crate::descriptor::release_dynamic_batch(&dyn_ranges);
+    crate::descriptor::stage::Live::end_batch(&live_serials);
+    LAND_PARTS[0].fetch_add(t_clear.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+
+    let t_rel = std::time::Instant::now();
+    crate::host::give_chunks_batched(chunks);
+    crate::allocators::drop_leases_batch(leases);
+    LAND_PARTS[2].fetch_add(t_rel.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+
+    let t_tail = std::time::Instant::now();
+    if !cleared_states.is_empty() {
+        let mut spare = SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner());
+        for state in cleared_states.drain(..) {
+            if spare.len() >= IDLE_MOST.0 {
+                break;
+            }
+            spare.push(state);
+        }
+    }
+    if !idle_hosts.is_empty() {
+        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        for (host, bytes) in idle_hosts.drain(..) {
+            if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
+                idle.0.push(Idle(host, bytes));
+                idle.1 += bytes;
+            } else {
+                #[cfg(feature = "diagnostics")]
+                crate::copystat::add(crate::copystat::C::HostListsOver, 1);
+            }
+        }
+    }
+    drop(cleared_states);
+    drop(idle_hosts);
+    LAND_PARTS[3].fetch_add(t_tail.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// A wait for a memory value recorded into list `this`: the list is cut
@@ -1278,13 +1609,13 @@ extern "system" fn copy_texture_region(
             };
             placed
         } else {
-            let Some((buffer, staging)) = list.upload(host, bytes) else {
+            let Some((buffer, offset, staging)) = list.upload_at(host, bytes) else {
                 return;
             };
             // The list owns this mapped D3D12 upload buffer. Wine can report
             // its address as MEM_FREE, so use the host-upload path.
             list.defer_fill(staging, data, bytes as usize, crate::host::StepFrom::FillFootprint);
-            (buffer, 0)
+            (buffer, offset)
         };
         from.resource = buffer.as_raw().cast_const().cast();
         from.footprint.offset = offset;
@@ -1512,8 +1843,24 @@ pub(crate) fn copy_into_block(
     footprint: windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 ) -> bool {
     use windows::Win32::Graphics::Direct3D12::*;
-    let (Some(list), Some(texture)) = (host_list(this), crate::resource::host_resource(resource)) else {
+    let (Some(list), Some(copy)) = (host_list(this), crate::resource::host_copy(resource)) else {
         return false;
+    };
+    let texture = &copy.texture;
+    // The title's `gctx_copy_from_texture_memory_q` copies with
+    // `CopyMemoryToMemoryX` on the console and may not put the texture in
+    // a copy-source layout first. For a texture of the title's own
+    // (`rest().is_none()`) the subresource is taken to `COPY_SOURCE` and
+    // back when its layout now does not allow copy reads, and otherwise a
+    // copy-before barrier makes the earlier GPU writes (and the DCC
+    // compression on AMD) visible to the copy. A texture of the layer's
+    // own (`rest().is_some()`) is moved by `uses`, in `own_use`.
+    let bracket = if copy.rest().is_none() {
+        list.layout_of_now(&copy, subresource)
+            .filter(|&l| !crate::barriers::holds(l, crate::barriers::ACCESS_COPY_SOURCE))
+            .map(|l| crate::barriers::around(texture, [subresource, 0, 0, 0, 0, 0], l, crate::barriers::ACCESS_COPY_SOURCE))
+    } else {
+        None
     };
     #[cfg(feature = "diagnostics")]
     if crate::texture::title_written(texture) {
@@ -1522,6 +1869,11 @@ pub(crate) fn copy_into_block(
     uses(list, resource, COPY_SOURCE);
     #[cfg(feature = "diagnostics")]
     list.note_op(|| format!("copy of {resource:?} sub {subresource} into a readback item's block"));
+    if let Some([to_barrier, _]) = bracket {
+        crate::barriers::record_textures(&list.list, &[to_barrier]);
+    } else if copy.rest().is_none() {
+        crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
+    }
     // SAFETY: an open list; a live texture and our buffer, which the list
     // keeps until it is reset; the footprint lies in the buffer.
     unsafe {
@@ -1536,6 +1888,11 @@ pub(crate) fn copy_into_block(
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
         };
         list.list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+    }
+    if let Some([_, from_barrier]) = bracket {
+        crate::barriers::record_textures(&list.list, &[from_barrier]);
+    } else if copy.rest().is_none() {
+        crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
     }
     list.keep(buffer);
     true

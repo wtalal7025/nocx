@@ -164,6 +164,40 @@ pub fn input(held: u32, anything: bool) -> bool {
 static ASK_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Opens the menu on Quit to desktop at its next poll.
+/// The title's frame reset (the renderer's resources made again), the way an F10 change of a restart-list option
+/// asks for it: "taa" toggled and put back 2 s later. Fixes the flickering shadows and lights some starts have after
+/// a loading screen (testers: any F10 change of that kind cured it). On its own thread; a second ask while one runs
+/// is dropped.
+pub fn reset_frame(why: &'static str) {
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("nocx frame reset".into()).spawn(move || {
+        for step in 0..2 {
+            {
+                let mut g = state();
+                let Some(s) = g.as_mut() else { break };
+                let Some(o) = s.opts.iter().position(|o| o.def.key == "taa") else { break };
+                let n = s.opts[o].def.choices.len();
+                if step == 0 {
+                    let now = s.opts[o].wanted;
+                    REST.store(now.map_or(usize::MAX, |i| i), std::sync::atomic::Ordering::Relaxed);
+                    tracing::info!(why, "settings: frame reset asked (taa toggled and put back)");
+                    change(s, o, Some(now.map_or(0, |i| (i + 1) % n)));
+                } else {
+                    let back = REST.load(std::sync::atomic::Ordering::Relaxed);
+                    change(s, o, if back == usize::MAX { None } else { Some(back) });
+                }
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        RUNNING.store(false, std::sync::atomic::Ordering::Release);
+    });
+}
+/// The value of "taa" put back after [`reset_frame`].
+static REST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
 /// Test switch `NOCX_RESET_AT_S=<s>`: that many seconds after the start, the title's frame reset an F10 change of
 /// a restart-list option asks for (the renderer's resources made again), by toggling "taa" and back 2 s later.
 pub fn reset_test_thread() {

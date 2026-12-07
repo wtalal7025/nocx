@@ -226,7 +226,7 @@
 //! store; levels detiled again that differ from what filled the found
 //! texture (`NOCX_KEPT_CHECK`); no budget reported for the card.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
@@ -540,8 +540,10 @@ fn queue(ops: impl IntoIterator<Item = Op>) {
 }
 
 /// What waits for the submission about to start, in order.
-pub(crate) fn take() -> Vec<Op> {
-    std::mem::take(&mut *OPS.lock().unwrap_or_else(|e| e.into_inner()))
+pub(crate) fn take_into(out: &mut Vec<Op>) {
+    out.clear();
+    let mut ops = OPS.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::swap(&mut *ops, out);
 }
 
 /// The record of `handle`, or the premise its use breaks: not of a
@@ -1333,6 +1335,11 @@ fn detile(
     if parts.is_empty() {
         return d;
     }
+    // Create the host D3D12 texture on the worker thread (free-threaded) so
+    // `Host::texture_send` doesn't stall the submission thread on `CreatePlacedResource`.
+    if hosted.texture(crate::texevents::Maker::Thread).is_none() {
+        return d;
+    }
     let Some((buffer, at, data)) = crate::texevents::upload_memory(total) else {
         add(NO_UPLOAD, 1);
         return d;
@@ -1342,14 +1349,22 @@ fn detile(
     for slice in slices {
         // (The title's slice in the layout as it is; the one slice of a
         // relocated one.)
-        let (r, in_layout) = if whole { (layout.clone(), slice) } else { (relocated(layout, slice, offset, len, &pieces, shift), 0) };
+        // Whole reads already use the full layout. Borrow it instead of
+        // cloning its mip metadata once per array/cube slice.
+        let relocated_layout;
+        let (r, in_layout) = if whole {
+            (layout, slice)
+        } else {
+            relocated_layout = relocated(layout, slice, offset, len, &pieces, shift);
+            (&relocated_layout, 0)
+        };
         let these: Vec<&(u32, u32, u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64)> =
             parts.iter().filter(|p| p.1 == slice).collect();
         let detile_parts: Vec<crate::texture::Part> = these
             .iter()
             .map(|&&(mip, _, _, footprint, rows, _)| crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows })
             .collect();
-        if !crate::texture::detile_into(&r, bytes, data, &detile_parts) {
+        if !crate::texture::detile_into(r, bytes, data, &detile_parts) {
             add(NOT_DETILED, 1);
             continue;
         }
@@ -1582,7 +1597,7 @@ struct Stored {
 /// "Kept textures"). Under the handles' lock.
 #[derive(Default)]
 struct Store {
-    by_name: HashMap<Name, Stored>,
+    by_name: crate::host::FastMap<Name, Stored>,
     /// The kept side, least recently kept first: by when, the name.
     kept: BTreeMap<u64, Name>,
     tick: u64,
@@ -1724,8 +1739,19 @@ pub(crate) fn kept_bytes() -> u64 {
 
 /// The store's look at the card's memory once a submission
 /// (`Host::mips_send`).
+static TRIMMED_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+
 pub(crate) fn submission() {
-    with_mips(|m| m.store.trim());
+    let frame = crate::frame::current();
+    if TRIMMED_FRAME.load(Relaxed) == frame {
+        return;
+    }
+    if with_mips(|m| {
+        m.store.trim();
+        m.store.looked == frame
+    }) {
+        TRIMMED_FRAME.store(frame, Relaxed);
+    }
 }
 
 /// Diagnostics builds with `NOCX_KEPT_CHECK=1` (read once): a change

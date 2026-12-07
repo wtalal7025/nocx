@@ -16,6 +16,7 @@
 //! `present` (swap chain).
 
 mod submitzones;
+mod prof;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
@@ -23,6 +24,7 @@ mod allocators;
 mod askwhy;
 mod texheap;
 mod barriers;
+mod amdgen;
 mod byteviews;
 mod pix;
 mod made;
@@ -68,6 +70,7 @@ mod copystat;
 pub mod descriptor;
 pub mod device;
 mod draw;
+mod perf_flags;
 pub mod dxgi;
 pub mod fence;
 pub mod frame;

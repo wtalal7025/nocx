@@ -39,11 +39,17 @@ pub(crate) struct HostHeap {
     /// ([`HostHeap::make_from`]). Its lock is held by every making from the
     /// read of the record to the end of its judgement.
     made: Mutex<Vec<u64>>,
+    /// Atomic mirror of `made` updated under `made`'s lock so unchanged slots
+    /// observed on draw paths bypass the heap-wide `made` mutex.
+    made_fast: Box<[std::sync::atomic::AtomicU64]>,
     /// The host resource each slot views, held while the slot does: shaders
     /// index heaps directly, so a slot the title has not rewritten since it
     /// released the resource may still be read, and a freed host resource
     /// read there is a GPU page fault (the console reads stale memory).
     kept: Vec<Mutex<Option<ID3D12Resource>>>,
+    /// Lock-free mirror indicating whether `kept[i]` currently holds `Some(...)`
+    /// so dynamic slot releases can skip locking empty mutexes.
+    kept_flag: Vec<std::sync::atomic::AtomicBool>,
     /// Where the search for free dynamic slots starts, and which are taken
     /// (by lists not yet reset).
     next: Mutex<(u32, Vec<bool>)>,
@@ -462,7 +468,9 @@ impl HostHeap {
             sampler,
             heap_view: Default::default(),
             made: Mutex::new(vec![0; count as usize]),
+            made_fast: (0..count as usize).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
             kept: (0..slots_end).map(|_| Mutex::new(None)).collect(),
+            kept_flag: (0..slots_end).map(|_| std::sync::atomic::AtomicBool::new(false)).collect(),
             // (A view heap's first dynamic slot is the heap view's for good:
             // `HostHeap::heap_view`; with the loop report its second is
             // the report's, `crate::loopreport`.)
@@ -1131,6 +1139,41 @@ impl HostHeap {
         self.kept.get(index as usize).is_some_and(|k| k.lock().unwrap_or_else(|e| e.into_inner()).is_some())
     }
 
+    /// Makes null every title slot that shows one of the resources at `gone` (host copies of textures the
+    /// title released, `super::released`): under the lock every making holds, as [`HostHeap::unmake_shown`]
+    /// does; how many, and how many of them were not counted made.
+    ///
+    /// Nocx holds `made` for the whole sweep where larp-amd stripes it with `made_locks`: one mutex here,
+    /// so the sweep and every making are mutually exclusive, which is the same guarantee.
+    pub(crate) fn unmake_released(&self, gone: &std::collections::HashSet<usize>) -> [u32; 2] {
+        use windows::core::Interface;
+        if self.sampler {
+            return [0, 0];
+        }
+        let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
+        let shows = |index: usize| {
+            self.kept
+                .get(index)
+                .is_some_and(|k| k.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| gone.contains(&(r.as_raw() as usize))))
+        };
+        let mut n = [0, 0];
+        for index in 0..(self.count as usize).min(self.kept.len()) {
+            if !shows(index) {
+                continue;
+            }
+            self.unmake(&mut made, index as u32);
+            // A slot not counted made keeps what it shows past `unmake`: a null texture view, as the slot
+            // showed a texture (counted apart, `n[1]`).
+            if shows(index) {
+                null_view(self.cpu(index as u32));
+                self.keep(index as u32, None);
+                n[1] += 1;
+            }
+            n[0] += 1;
+        }
+        n
+    }
+
     /// Runs `f`, a write of a slot's record, under the lock every making
     /// holds over its read of the record and its judgement
     /// (`super::event_record`).
@@ -1145,6 +1188,43 @@ impl HostHeap {
             }
         };
         f()
+    }
+
+    /// Releases only slots whose title resource is dead and whose placed
+    /// backing belongs to a superseded reservation (a placement before
+    /// `before`, [`crate::poolheap::generation`]): a slot of a live title
+    /// view must keep working. `ended`: the table entries released since
+    /// the last pass, if the log still has them all; `None`: every slot is
+    /// looked at.
+    pub(super) fn reclaim_pool_views(&self, before: u64, ended: Option<&[u32]>) -> usize {
+        use std::sync::atomic::Ordering::Relaxed;
+        let candidate = |key: u64| {
+            key != 0
+                && key != REMADE_AWAY
+                && (key >> 32) as u32 >> super::KIND_SHIFT == 0
+                && ended.is_none_or(|entries| entries.binary_search(&(key as u32)).is_ok())
+        };
+        let mut reclaimed = 0;
+        for (index, fast) in self.made_fast.iter().enumerate() {
+            if !candidate(fast.load(Relaxed)) {
+                continue;
+            }
+            let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
+            let key = made[index];
+            let superseded = candidate(key)
+                && self.kept[index]
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .and_then(crate::poolheap::generation)
+                    .is_some_and(|generation| generation < before);
+            if superseded && view_at(key as u32, (key >> 32) as u32).is_none() {
+                self.unmake(&mut made, index as u32);
+                self.made_fast[index].store(0, Relaxed);
+                reclaimed += 1;
+            }
+        }
+        reclaimed
     }
 
     /// Makes host slot `index` null again, as it is before its view is
@@ -1274,10 +1354,60 @@ impl HostHeap {
         // next written.
         let from = (self.dynamic_base + at) as usize;
         let to = from + end.saturating_sub(at as usize);
-        for slot in self.kept.get(from..to).into_iter().flatten() {
-            let old = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if let Some(old) = old {
-                crate::host::retire(old);
+        for idx in from..to.min(self.kept.len()) {
+            if self.kept_flag[idx].load(std::sync::atomic::Ordering::Relaxed) {
+                let old = self.kept[idx].lock().unwrap_or_else(|e| e.into_inner()).take();
+                self.kept_flag[idx].store(false, std::sync::atomic::Ordering::Relaxed);
+                if let Some(old) = old {
+                    crate::host::retire(old);
+                }
+            }
+        }
+    }
+
+    /// Gives back a batch of `(first, n)` dynamic ranges owned by this heap
+    /// under a single `next` lock, skipping `kept` mutexes via `kept_flag`.
+    pub(crate) fn release_batch(&self, ranges: &[(usize, u32, u32)], target_heap: usize) {
+        let mut released_slots = 0u32;
+        {
+            let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
+            for &(h, first, n) in ranges {
+                if h != target_heap {
+                    continue;
+                }
+                let Some(at) = first.checked_sub(self.dynamic_base) else {
+                    continue;
+                };
+                let end = (at + n).min(self.dynamic) as usize;
+                if let Some(slots) = guard.1.get_mut(at as usize..end) {
+                    let given = slots.iter().filter(|taken| **taken).count() as u32;
+                    released_slots += given;
+                    slots.fill(false);
+                }
+            }
+            if released_slots > 0 {
+                self.free.fetch_add(released_slots, std::sync::atomic::Ordering::Relaxed);
+                self.too_long.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        for &(h, first, n) in ranges {
+            if h != target_heap {
+                continue;
+            }
+            let Some(at) = first.checked_sub(self.dynamic_base) else {
+                continue;
+            };
+            let end = (at + n).min(self.dynamic) as usize;
+            let from = (self.dynamic_base + at) as usize;
+            let to = (from + end.saturating_sub(at as usize)).min(self.kept.len());
+            for idx in from..to {
+                if self.kept_flag[idx].load(std::sync::atomic::Ordering::Relaxed) {
+                    let old = self.kept[idx].lock().unwrap_or_else(|e| e.into_inner()).take();
+                    self.kept_flag[idx].store(false, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(old) = old {
+                        crate::host::retire(old);
+                    }
+                }
             }
         }
     }
@@ -1357,7 +1487,9 @@ impl HostHeap {
             crate::host::shown_after_let_go(resource, index, "kept by the slot");
         }
         if let Some(slot) = self.kept.get(index as usize) {
+            let has = resource.is_some();
             let old = std::mem::replace(&mut *slot.lock().unwrap_or_else(|e| e.into_inner()), resource);
+            self.kept_flag[index as usize].store(has, std::sync::atomic::Ordering::Relaxed);
             // A running submission may still read the old resource through
             // this slot.
             if let Some(old) = old {
@@ -1381,6 +1513,7 @@ impl HostHeap {
                 return;
             }
             let old = kept.replace(resource.clone());
+            self.kept_flag[index as usize].store(true, std::sync::atomic::Ordering::Relaxed);
             drop(kept);
             // As in `keep`.
             if let Some(old) = old {
@@ -1522,6 +1655,23 @@ impl HostHeap {
         self.make_from(index, handle, by, false)
     }
 
+    /// Fast sampler mirror: when `made_fast` matches the title descriptor record,
+    /// avoids `view_at` (`VIEWS.lock()` + 108B `View::ConsoleSampler` clone).
+    #[inline]
+    pub(crate) fn mirror_sampler(&self, index: u32, handle: u64) {
+        if index < self.count {
+            let [tag, i, generation] = super::read_record::<3>(handle);
+            let key = u64::from(generation) << 32 | u64::from(i);
+            if tag == VIEW_TAG
+                && key != 0
+                && self.made_fast[index as usize].load(std::sync::atomic::Ordering::Acquire) == key
+            {
+                return;
+            }
+        }
+        let _ = self.make_from(index, handle, By::Draw, false);
+    }
+
     /// [`HostHeap::mirror_by`]; `again`: the record is taken for changed
     /// whether it is or not ([`HostHeap::remake`]).
     ///
@@ -1563,6 +1713,17 @@ impl HostHeap {
                 );
             }
             return None;
+        }
+        if for_draw && !again {
+            let [tag, i, generation] = super::read_record::<3>(handle);
+            let key = u64::from(generation) << 32 | u64::from(i);
+            if tag == VIEW_TAG
+                && key != 0
+                && self.made_fast[index as usize].load(std::sync::atomic::Ordering::Acquire) == key
+                && let Some(view) = view_at(i, generation)
+            {
+                return Some(view);
+            }
         }
         #[cfg(not(feature = "diagnostics"))]
         let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
@@ -1673,6 +1834,7 @@ impl HostHeap {
                     }
                 }
                 made[index as usize] = 0;
+                self.made_fast[index as usize].store(0, std::sync::atomic::Ordering::Release);
                 self.make_null(index);
                 self.note_buffer(index, None);
                 crate::texevents::not_shown(handle);
@@ -1711,6 +1873,7 @@ impl HostHeap {
                         // it ([`REMADE_AWAY`]).
                         if again && made[index as usize] == key {
                             made[index as usize] = REMADE_AWAY;
+                            self.made_fast[index as usize].store(REMADE_AWAY, std::sync::atomic::Ordering::Release);
                             #[cfg(feature = "diagnostics")]
                             super::RECORDS[super::REMADE_KEPT].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
@@ -1770,7 +1933,9 @@ impl HostHeap {
                 }
             }
             let later = !for_draw && (view.is_buffer() || waiting.is_some());
-            made[index as usize] = if later { 0 } else { key };
+            let next_made = if later { 0 } else { key };
+            made[index as usize] = next_made;
+            self.made_fast[index as usize].store(next_made, std::sync::atomic::Ordering::Release);
             #[cfg(feature = "diagnostics")]
             let _making = for_draw.then(|| {
                 drawstat::add(drawstat::MADE_BUFFERS, u64::from(view.is_buffer()));
@@ -1804,6 +1969,7 @@ impl HostHeap {
                     // be shown.) It shows nothing of the registry.
                     (None, _) => {
                         made[index as usize] = 0;
+                        self.made_fast[index as usize].store(0, std::sync::atomic::Ordering::Release);
                         crate::texevents::unshown(handle);
                     }
                     (Some(_), Some(m)) => crate::texevents::slot_made(m),

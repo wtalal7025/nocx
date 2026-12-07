@@ -830,22 +830,25 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
 }
 
 /// Starts the decoding thread on the first enabled voice, and has it fill
-/// rings now: a voice just enabled or read from. The thread runs at
-/// `NOCX_XMA_PRIORITY=<-2..2>` (not given: above normal). The GPU's helper
-/// and submission threads run above normal too, and on a CPU of 8 cores
-/// their ten-odd threads starved the decoder: a voice's output ring ran dry
-/// under a submission's load and the audio lagged and stuttered (larp
-/// #1970). At the helpers' level it takes its turn again; a user of many
-/// cores who rather keeps the decoder out of the way of everything sets 0.
+/// rings now: a voice just enabled or read from.
 fn wake_decoder() {
     static DECODER: OnceLock<std::thread::Thread> = OnceLock::new();
     DECODER
         .get_or_init(|| {
+            // Nocx keeps this knob even though upstream dropped it. Upstream's
+            // `prof.rs` cut about 7 million contended atomic adds a second from
+            // the submission threads, which was what starved the decoder, but
+            // that path only engages with NOCX_CPU_PROFILE=1. On a CPU with few
+            // cores the decoder can still fall behind under a submission load,
+            // so `NOCX_XMA_PRIORITY=<-2..2>` stays available. Unset means 0:
+            // no change, which is upstream's behaviour.
             let priority = std::env::var("NOCX_XMA_PRIORITY")
                 .ok()
                 .and_then(|v| v.trim().parse::<i32>().ok())
-                .map_or(1, |p| p.clamp(-2, 2));
-            tracing::info!(priority, "XMA decoder: thread (NOCX_XMA_PRIORITY)");
+                .map_or(0, |p| p.clamp(-2, 2));
+            if priority != 0 {
+                tracing::info!(priority, "XMA decoder: thread (NOCX_XMA_PRIORITY)");
+            }
             std::thread::Builder::new()
                 .name("nocx XMA decoder".into())
                 .spawn(move || {

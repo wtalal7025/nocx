@@ -30,11 +30,17 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 
 const SOURCE: &str = r#"
 Texture2D<float4> plane : register(t0);
+Texture2D<float4> overlay_plane : register(t1);
 SamplerState stretch : register(s0);
 cbuffer Params : register(b0) {
     float exposure_mul;
     float paper_white_nits;
-    uint flags;
+    uint flags;          // bit 0: compose two planes in linear light
+    uint base_space;     // hdr::Space codes
+    uint over_space;
+    uint over_on;
+    uint out_kind;       // hdr::Out codes
+    uint reserved;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -46,37 +52,106 @@ Corner corner(uint i : SV_VertexID) {
     c.at = float4(c.uv.x * 2.0 - 1.0, 1.0 - c.uv.y * 2.0, 0.0, 1.0);
     return c;
 }
+// ST 2084 (PQ) and the Rec.709 <-> Rec.2020 matrices, as the standard and
+// the primaries define them.
+static const float m1 = 2610.0 / 16384.0;
+static const float m2 = 2523.0 / 4096.0 * 128.0;
+static const float c1 = 3424.0 / 4096.0;
+static const float c2 = 2413.0 / 4096.0 * 32.0;
+static const float c3 = 2392.0 / 4096.0 * 32.0;
+static const float3x3 p709_to_p2020 = float3x3(
+    0.6274039, 0.3292830, 0.0433131,
+    0.0690973, 0.9195404, 0.0113623,
+    0.0163914, 0.0880133, 0.8955953);
+static const float3x3 p2020_to_p709 = float3x3(
+    1.6604910, -0.5876411, -0.0728499,
+    -0.1245505, 1.1328999, -0.0083494,
+    -0.0181508, -0.1005789, 1.1187297);
+static const float sdr_knee = 0.75;
 float3 pq_to_linear(float3 pq) {
-    float3 p = pow(max(pq, 0.0), 1.0 / 78.84375);
-    float3 num = max(p - 0.8359375, 0.0);
-    float3 den = max(18.8515625 - 18.6875 * p, 1e-6);
-    return pow(num / den, 1.0 / 0.1593017578125) * 10000.0;
+    float3 p = pow(max(pq, 0.0), 1.0 / m2);
+    return pow(max(p - c1, 0.0) / max(c2 - c3 * p, 1e-6), 1.0 / m1) * 10000.0;
 }
 float3 linear_to_pq(float3 nits) {
-    float3 y = saturate(nits / 10000.0);
-    float3 p = pow(y, 0.1593017578125);
-    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
+    float3 p = pow(saturate(nits / 10000.0), m1);
+    return pow((c1 + c2 * p) / (1.0 + c3 * p), m2);
+}
+// One colour of a plane as linear light in Rec.2020, in nits.
+float3 decode_plane(float3 c, uint space) {
+    c = any(isnan(c)) ? float3(0.0, 0.0, 0.0) : c;
+    float3 nits;
+    if (space == 1u) {
+        // scRGB keeps wide-gamut colour in negative channels until the
+        // matrix has run.
+        nits = max(mul(p709_to_p2020, c * 80.0), 0.0);
+    } else {
+        c = max(c, 0.0);
+        if (space == 2u) {
+            nits = pq_to_linear(c);
+        } else if (space == 3u) {
+            nits = mul(p709_to_p2020, c * paper_white_nits);
+        } else {
+            nits = mul(p709_to_p2020, pow(c, 2.2) * paper_white_nits);
+        }
+    }
+    return nits;
+}
+// One colour of a plane as the output takes it. For HDR10 that is its light
+// in Rec.2020 nits. For SDR the same light goes back to Rec.709 with 1.0 =
+// paper white; only a plane decoded from HDR light gets the shoulder, so an
+// SDR interface keeps its exact colours.
+float3 light(float3 c, uint space) {
+    float3 nits = decode_plane(c, space);
+    float3 x = nits;
+    if (out_kind == 2u) {
+        x = max(mul(p2020_to_p709, nits) / max(paper_white_nits, 1.0), 0.0);
+        if (space == 1u || space == 2u) {
+            x = min(x, sdr_knee) + (1.0 - sdr_knee) * (1.0 - exp(-max(x - sdr_knee, 0.0) / (1.0 - sdr_knee)));
+        }
+    }
+    return x;
 }
 float4 texel(Corner c) : SV_Target {
     float4 col = plane.Sample(stretch, c.uv);
-    // flags & 2: SDR UI plane over HDR10 PQ back buffer
-    if ((flags & 2u) != 0u) {
-        float3 lin709 = pow(saturate(col.rgb), 2.2);
-        float3 lin2020 = float3(
-            0.6274039 * lin709.r + 0.3292830 * lin709.g + 0.0433131 * lin709.b,
-            0.0690973 * lin709.r + 0.9195404 * lin709.g + 0.0113623 * lin709.b,
-            0.0163914 * lin709.r + 0.0880133 * lin709.g + 0.8955953 * lin709.b
-        );
-        col.rgb = linear_to_pq(lin2020 * paper_white_nits);
-        return col;
-    }
-    if (exposure_mul != 1.0) {
-        if ((flags & 1u) != 0u) {
-            col.rgb = linear_to_pq(pq_to_linear(col.rgb) * exposure_mul);
-        } else {
-            float3 lin = pow(max(col.rgb, 0.0), 2.2) * exposure_mul;
-            col.rgb = pow(saturate(lin), 1.0 / 2.2);
+    // flags & 1: the HDR composer, both planes blended in linear light and
+    // written as PQ (HDR10) or gamma 2.2 (the way down to SDR).
+    if ((flags & 1u) != 0u) {
+        // Already PQ in and out, no overlay: the values stand as they are.
+        if (over_on == 0u && base_space == 2u && out_kind == 1u && exposure_mul == 1.0) {
+            return col;
         }
+        float4 over = over_on != 0u ? overlay_plane.Sample(stretch, c.uv) : float4(0.0, 0.0, 0.0, 0.0);
+        float a = saturate(over.a);
+        // An opaque interface hides the scene: only its own light is needed.
+        if (over_on != 0u && a >= 1.0 && out_kind == 1u) {
+            return float4(linear_to_pq(light(over.rgb, over_space)), 1.0);
+        }
+        float3 over_light = float3(0.0, 0.0, 0.0);
+        if (over_on != 0u) {
+            if (over_space == 1u || over_space == 3u) {
+                // Linear light is homogeneous: the premultiplied value
+                // decodes as it is, additive pixels included.
+                over_light = light(over.rgb, over_space);
+            } else {
+                // A gamma curve over a premultiplied value darkens edges:
+                // decode the straight colour and scale, then add whatever
+                // colour is beyond what the alpha covers.
+                float3 covered = saturate(over.rgb / max(a, 1e-4));
+                float3 extra = max(over.rgb - covered * a, 0.0);
+                over_light = light(covered, over_space) * a + light(extra, over_space);
+            }
+        }
+        float3 scene_light = light(col.rgb, base_space) * exposure_mul;
+        float3 sum = over_light + scene_light * (1.0 - a);
+        if (out_kind == 2u) {
+            return float4(pow(saturate(sum), 1.0 / 2.2), 1.0);
+        }
+        return float4(linear_to_pq(sum), 1.0);
+    }
+    // The plain SDR path: one plane over the back buffer, as before.
+    if (exposure_mul != 1.0) {
+        float3 lin = pow(max(col.rgb, 0.0), 2.2) * exposure_mul;
+        col.rgb = pow(saturate(lin), 1.0 / 2.2);
     }
     return col;
 }
@@ -152,7 +227,7 @@ impl Pass {
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         let range = D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-            NumDescriptors: 1,
+            NumDescriptors: 2,
             BaseShaderRegister: 0,
             RegisterSpace: 0,
             OffsetInDescriptorsFromTableStart: D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND,
@@ -171,7 +246,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 3,
+                        Num32BitValues: 8,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -335,6 +410,74 @@ pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     aspect_viewport_for(buf, win)
 }
 
+/// Records the one draw both entry points use. `constants` is the whole
+/// eight-dword root constant block the shader declares.
+fn draw(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    base: (&ID3D12Resource, DXGI_FORMAT),
+    overlay: Option<(&ID3D12Resource, DXGI_FORMAT)>,
+    blend: bool,
+    fit_window: bool,
+    constants: [u32; 8],
+) -> bool {
+    let Some(pass) = pass(&host.device) else { return false };
+    let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
+    // Two adjacent slots. One is left unused at the end so a descriptor
+    // table of two never runs past the heap.
+    let slot = pass.next.fetch_add(2, Ordering::Relaxed) % (VIEWS - 1);
+    let view = |format: DXGI_FORMAT| D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: format,
+        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
+        },
+    };
+    let (second, second_view) = overlay.map_or((base.0, base.1), |(resource, viewed)| (resource, viewed));
+    let cpu = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + (slot * pass.step) as usize };
+    let cpu_over = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + pass.step as usize };
+    let gpu = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) };
+    let target = host.rtv(0, Some(back), None);
+    // SAFETY: an open list; two slots of our heap; live resources and objects
+    // (the pass's own live as long as the process).
+    unsafe {
+        host.device.CreateShaderResourceView(base.0, Some(&view(base.1)), cpu);
+        crate::shows::wrote(cpu, Some(base.0), "as a pass's view of a plane");
+        host.device.CreateShaderResourceView(second, Some(&view(second_view)), cpu_over);
+        crate::shows::wrote(cpu_over, Some(second), "as a pass's view of a plane");
+        list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
+        list.SetGraphicsRootSignature(&pass.root);
+        list.SetPipelineState(&pipeline);
+        list.SetGraphicsRootDescriptorTable(0, gpu);
+        list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
+        let full = D3D12_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: size[0] as f32,
+            Height: size[1] as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        let fitted = fit_window.then(|| aspect_viewport(size)).flatten();
+        let vp = fitted.unwrap_or(full);
+        if !blend && fitted.is_some() {
+            list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None);
+        }
+        list.OMSetRenderTargets(1, Some(&target), false, None);
+        list.RSSetViewports(&[vp]);
+        list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: size[0] as i32, bottom: size[1] as i32 }]);
+        list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4));
+        list.DrawInstanced(3, 1, 0, 0);
+    }
+    true
+}
+
+/// Records the plain SDR draw of one plane into `back`, blended over what is
+/// there (`blend`) or in place of it. Exposure acts on a base plane only.
 pub(crate) fn record(
     host: &crate::host::Host,
     list: &ID3D12GraphicsCommandList,
@@ -345,59 +488,62 @@ pub(crate) fn record(
     viewed: DXGI_FORMAT,
     blend: bool,
 ) -> bool {
-    let Some(pass) = pass(&host.device) else { return false };
-    let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
-    let slot = pass.next.fetch_add(1, Ordering::Relaxed) % VIEWS;
-    let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
-        Format: viewed,
-        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-            Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
-        },
-    };
-    let cpu = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + (slot * pass.step) as usize };
-    let gpu = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) };
-    let target = host.rtv(0, Some(back), None);
-    // SAFETY: an open list; a slot of our heap; live resources and objects
-    // (the pass's own live as long as the process).
-    unsafe {
-        host.device.CreateShaderResourceView(plane, Some(&view), cpu);
-        crate::shows::wrote(cpu, Some(plane), "as a pass's view of a plane");
-        list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
-        list.SetGraphicsRootSignature(&pass.root);
-        list.SetPipelineState(&pipeline);
-        list.SetGraphicsRootDescriptorTable(0, gpu);
-        let hdr = crate::hdr::hdr_active();
-        let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
-        let paper_white = crate::hdr::paper_white();
-        let flags: u32 = if hdr && blend {
-            2
-        } else if hdr {
-            1
-        } else {
-            0
-        };
-        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags];
-        list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
-        let vp = aspect_viewport(size).unwrap_or(D3D12_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: size[0] as f32,
-            Height: size[1] as f32,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        });
-        if !blend && aspect_viewport(size).is_some() {
-            list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None);
-        }
-        list.OMSetRenderTargets(1, Some(&target), false, None);
-        list.RSSetViewports(&[vp]);
-        list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: size[0] as i32, bottom: size[1] as i32 }]);
-        list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4));
-        list.DrawInstanced(3, 1, 0, 0);
-    }
-    true
+    let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
+    let constants = [exposure_mul.to_bits(), crate::hdr::paper_white().to_bits(), 0, 0, 0, 0, 0, 0];
+    draw(host, list, back, size, format, (plane, viewed), None, blend, true, constants)
+}
+
+fn hdr_constants(
+    base: crate::hdr::Space,
+    overlay: Option<crate::hdr::Space>,
+    out: crate::hdr::Out,
+) -> [u32; 8] {
+    [
+        exposure_ev().exp2().to_bits(),
+        crate::hdr::paper_white().to_bits(),
+        1, // compose in linear light
+        base as u32,
+        overlay.map_or(0, |space| space as u32),
+        u32::from(overlay.is_some()),
+        out as u32,
+        0,
+    ]
+}
+
+/// Records the HDR composer: `base` (the scene) and an optional `overlay`
+/// (the title's interface), each read in its own `Space`, blended in linear
+/// light and written as `out`. The base is always opaque, so this draws with
+/// no hardware blending.
+pub(crate) fn record_hdr(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    base: (&ID3D12Resource, DXGI_FORMAT, crate::hdr::Space),
+    overlay: Option<(&ID3D12Resource, DXGI_FORMAT, crate::hdr::Space)>,
+    out: crate::hdr::Out,
+) -> bool {
+    let constants = hdr_constants(base.2, overlay.map(|(_, _, space)| space), out);
+    let overlay = overlay.map(|(resource, viewed, _)| (resource, viewed));
+    draw(host, list, back, size, format, (base.0, base.1), overlay, false, true, constants)
+}
+
+/// [`record_hdr`] filling `back` whole, with no letterbox: a plane converted
+/// into an intermediate picture of the same size, not shown in the window.
+pub(crate) fn record_hdr_whole(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    base: (&ID3D12Resource, DXGI_FORMAT, crate::hdr::Space),
+    overlay: Option<(&ID3D12Resource, DXGI_FORMAT, crate::hdr::Space)>,
+    out: crate::hdr::Out,
+) -> bool {
+    let constants = hdr_constants(base.2, overlay.map(|(_, _, space)| space), out);
+    let overlay = overlay.map(|(resource, viewed, _)| (resource, viewed));
+    draw(host, list, back, size, format, (base.0, base.1), overlay, false, false, constants)
 }
 
 #[cfg(test)]
