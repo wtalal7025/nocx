@@ -11,16 +11,16 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-jaxe-core = { path = "crates/jaxe-core" }
-jaxe-pe = { path = "crates/jaxe-pe" }
-jaxe-loader = { path = "crates/jaxe-loader" }
-jaxe-hle = { path = "crates/jaxe-hle" }
-jaxe-gpu = { path = "crates/jaxe-gpu" }
-jaxe-shader = { path = "crates/jaxe-shader" }
-jaxe-formats = { path = "crates/jaxe-formats" }
-jaxe-pipeline = { path = "crates/jaxe-pipeline" }
-jaxe-game = { path = "crates/jaxe-game" }
-jaxe-tracy = { path = "crates/jaxe-tracy" }
+nocx-core = { path = "crates/nocx-core" }
+nocx-pe = { path = "crates/nocx-pe" }
+nocx-loader = { path = "crates/nocx-loader" }
+nocx-hle = { path = "crates/nocx-hle" }
+nocx-gpu = { path = "crates/nocx-gpu" }
+nocx-shader = { path = "crates/nocx-shader" }
+nocx-formats = { path = "crates/nocx-formats" }
+nocx-pipeline = { path = "crates/nocx-pipeline" }
+nocx-game = { path = "crates/nocx-game" }
+nocx-tracy = { path = "crates/nocx-tracy" }
 
 # External crates
 anyhow = "1.0.104"
@@ -65,8 +65,8 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
-# Across crates: every title call enters `jaxe-hle` and crosses into
-# `jaxe-gpu`, and without this nothing is inlined over that line.
+# Across crates: every title call enters `nocx-hle` and crosses into
+# `nocx-gpu`, and without this nothing is inlined over that line.
 lto = "thin"
 
 # The development build: release code generation plus the `diagnostics`

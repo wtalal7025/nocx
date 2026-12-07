@@ -3,7 +3,7 @@
   "name": "Polski",
   "aliases": ["pl-PL"],
   "messages": {
-    "advisor.nv_heap_fix": "[advisor] Napraw raz w PowerShell administratora: jaxe.exe nv-profile --mb 2048",
+    "advisor.nv_heap_fix": "[advisor] Napraw raz w PowerShell administratora: nocx.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] Sterta shaderów NVIDIA ma domyślne 512 MiB (może powodować błędy 0x887A0005 Device Lost).",
     "advisor.ram_below_rated": "[advisor] Pamięć RAM działa z prędkością {0} MT/s (znamionowa {1} MT/s — XMP/EXPO w BIOS jest wyłączone).",
     "menu.choice.1_level_down": "1 poziom niżej",
@@ -35,7 +35,7 @@
     "menu.page_about.untested": "Odczytywane przez grę; wpływ na tym systemie nieznany.",
     "menu.status.no_hooks": "Brak hooków dla tej wersji: ustawienia gry nie są zmieniane.",
     "menu.status.this_run": "Ta sesja: {0}.",
-    "menu.title": "jaxe  Ustawienia",
+    "menu.title": "Nocx  Ustawienia",
     "menu.value.default": "domyślne",
     "menu.value.title": "gry",
     "menu.when.env": "środowisko",

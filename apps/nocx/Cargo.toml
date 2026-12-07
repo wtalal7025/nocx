@@ -1,0 +1,44 @@
+[package]
+name = "nocx"
+description = "Command-line front end: inspect, census, convert, run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nocx-core.workspace = true
+nocx-pe.workspace = true
+nocx-loader.workspace = true
+nocx-hle.workspace = true
+nocx-shader = { workspace = true, features = ["host"] }
+nocx-game.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+memchr.workspace = true
+clap.workspace = true
+walkdir.workspace = true
+nocx-tracy.workspace = true
+tracing.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+
+[features]
+# Debug-level logs and the debugging switches (frame capture, stack dumps,
+# the host debug layer, scripted keys). Off in a plain release build.
+diagnostics = [
+    "nocx-core/diagnostics",
+    "nocx-hle/diagnostics",
+    "nocx-loader/diagnostics",
+    "nocx-shader/diagnostics",
+]
+# A Tracy profiler client (`nocx-tracy`): zones, frame marks, plots and
+# thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
+# release and diag builds.
+tracy = ["nocx-tracy/tracy"]
+# NVIDIA's Aftermath on Windows (`nocx-gpu` `aftermath.rs`, `JAXE_AFTERMATH`): built only
+# when asked for (`--features aftermath`).
+aftermath = ["nocx-hle/aftermath"]
+
+[lints]
+workspace = true

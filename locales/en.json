@@ -3,7 +3,7 @@
   "name": "English",
   "aliases": ["en-US", "en-GB"],
   "messages": {
-    "advisor.nv_heap_fix": "[advisor] Fix once from an Administrator PowerShell: jaxe.exe nv-profile --mb 2048",
+    "advisor.nv_heap_fix": "[advisor] Fix once from an Administrator PowerShell: nocx.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] NVIDIA shader heap is at default 512 MiB (can cause 0x887A0005 Device Lost crashes).",
     "advisor.ram_below_rated": "[advisor] Desktop RAM is running at {0} MT/s (rated {1} MT/s — XMP/EXPO appears off in BIOS).",
     "menu.choice.1_level_down": "1 level down",
@@ -35,7 +35,7 @@
     "menu.page_about.untested": "Read by the title; their effect on this host is not known.",
     "menu.status.no_hooks": "No hooks for this build: the title's settings are not changed.",
     "menu.status.this_run": "This run: {0}.",
-    "menu.title": "jaxe  Settings",
+    "menu.title": "Nocx  Settings",
     "menu.value.default": "default",
     "menu.value.title": "title",
     "menu.when.env": "environment",

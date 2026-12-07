@@ -6,8 +6,8 @@ SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/common.sh"
 
-REPO_ROOT="$(jaxe_repo_root)"
-jaxe_load_config "$REPO_ROOT"
+REPO_ROOT="$(nocx_repo_root)"
+nocx_load_config "$REPO_ROOT"
 
 CHECK_ONLY=0
 SKIP_D3DCOMPILER=0
@@ -19,7 +19,7 @@ usage() {
 Usage: linux/setup.sh [options]
 
 Prepare runtime directories, Proton prefix, native d3dcompiler_47.dll (for ray tracing),
-and optional NVIDIA DLSS symlinks outside the jaxe repository.
+and optional NVIDIA DLSS symlinks outside the nocx repository.
 
 Options:
   --check              Check current Linux setup status without modifying anything
@@ -65,14 +65,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-GPU_VENDOR="$(jaxe_detect_gpu)"
-PROTON_DIR="$(jaxe_find_proton || true)"
+GPU_VENDOR="$(nocx_detect_gpu)"
+PROTON_DIR="$(nocx_find_proton || true)"
 
 if [[ "$CHECK_ONLY" -eq 1 ]]; then
-  printf 'jaxe Linux setup check\n'
+  printf 'nocx Linux setup check\n'
   printf '  repo:        %s\n' "$REPO_ROOT"
-  printf '  data dir:    %s\n' "$JAXE_LINUX_DATA"
-  printf '  cache dir:   %s\n' "$JAXE_LINUX_CACHE"
+  printf '  data dir:    %s\n' "$NOCX_LINUX_DATA"
+  printf '  cache dir:   %s\n' "$NOCX_LINUX_CACHE"
   printf '  wineprefix:  %s\n' "$WINEPREFIX"
   printf '  gpu:         %s\n' "$GPU_VENDOR"
   printf '  proton:      %s\n' "${PROTON_DIR:-MISSING}"
@@ -83,17 +83,17 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
   else
     printf '  prefix init: no\n'
   fi
-  if jaxe_has_native_d3dcompiler; then
+  if nocx_has_native_d3dcompiler; then
     printf '  d3dcompiler: native Microsoft d3dcompiler_47.dll installed\n'
   else
     printf '  d3dcompiler: missing or Wine builtin (host ray tracing disabled)\n'
   fi
   if [[ "$GPU_VENDOR" == "nvidia" ]]; then
     for dll in nvngx_dlss.dll nvngx_dlssg.dll nvngx_dlssd.dll; do
-      if [[ -e "$JAXE_LINUX_DLSS_DIR/$dll" ]]; then
-        printf '  %s: present (%s)\n' "$dll" "$JAXE_LINUX_DLSS_DIR/$dll"
+      if [[ -e "$NOCX_LINUX_DLSS_DIR/$dll" ]]; then
+        printf '  %s: present (%s)\n' "$dll" "$NOCX_LINUX_DLSS_DIR/$dll"
       else
-        printf '  %s: missing in %s\n' "$dll" "$JAXE_LINUX_DLSS_DIR"
+        printf '  %s: missing in %s\n' "$dll" "$NOCX_LINUX_DLSS_DIR"
       fi
     done
   fi
@@ -109,7 +109,7 @@ if [[ "$SKIP_D3DCOMPILER" -eq 0 ]] && ! command -v winetricks >/dev/null 2>&1; t
 fi
 
 if [[ "${#missing_tools[@]}" -gt 0 ]]; then
-  jaxe_reexec_in_nix "$REPO_ROOT" "$SCRIPT_PATH" "${ORIG_ARGS[@]}" || true
+  nocx_reexec_in_nix "$REPO_ROOT" "$SCRIPT_PATH" "${ORIG_ARGS[@]}" || true
   printf 'error: missing required runtime tool(s): %s\n' "${missing_tools[*]}" >&2
   printf 'Install them with your package manager or run: nix develop "path:%s"\n' "$REPO_ROOT" >&2
   exit 1
@@ -122,16 +122,16 @@ if [[ -z "$PROTON_DIR" ]]; then
 fi
 
 mkdir -p \
-  "$JAXE_LINUX_DATA/data" \
-  "$JAXE_LINUX_DLSS_DIR" \
+  "$NOCX_LINUX_DATA/data" \
+  "$NOCX_LINUX_DLSS_DIR" \
   "$WINEPREFIX" \
-  "$JAXE_LINUX_CACHE/gl-shader-cache" \
-  "$JAXE_LINUX_CACHE/dstorage" \
-  "$JAXE_LINUX_CACHE/images" \
-  "$JAXE_LINUX_CACHE/pipelines" \
-  "$JAXE_LINUX_CACHE/shaders"
+  "$NOCX_LINUX_CACHE/gl-shader-cache" \
+  "$NOCX_LINUX_CACHE/dstorage" \
+  "$NOCX_LINUX_CACHE/images" \
+  "$NOCX_LINUX_CACHE/pipelines" \
+  "$NOCX_LINUX_CACHE/shaders"
 
-PV_RW="$(jaxe_collect_pv_paths "$REPO_ROOT" "$JAXE_LINUX_DATA" "$JAXE_LINUX_CACHE" "$WINEPREFIX")"
+PV_RW="$(nocx_collect_pv_paths "$REPO_ROOT" "$NOCX_LINUX_DATA" "$NOCX_LINUX_CACHE" "$WINEPREFIX")"
 if [[ -n "$PV_RW" ]]; then
   export PRESSURE_VESSEL_FILESYSTEMS_RW="$PV_RW"
 fi
@@ -145,7 +145,7 @@ if [[ ! -f "$WINEPREFIX/pfx/system.reg" ]]; then
 fi
 
 if [[ "$SKIP_D3DCOMPILER" -eq 0 ]]; then
-  if [[ "$FORCE_D3DCOMPILER" -eq 1 ]] || ! jaxe_has_native_d3dcompiler; then
+  if [[ "$FORCE_D3DCOMPILER" -eq 1 ]] || ! nocx_has_native_d3dcompiler; then
     printf 'Installing native Microsoft d3dcompiler_47.dll into %s/pfx (for host ray tracing)...\n' "$WINEPREFIX"
     WINEPREFIX="$WINEPREFIX/pfx" winetricks -q d3dcompiler_47
   else
@@ -154,31 +154,31 @@ if [[ "$SKIP_D3DCOMPILER" -eq 0 ]]; then
 fi
 
 if [[ "$GPU_VENDOR" == "nvidia" ]]; then
-  nv_wine_dir="$(jaxe_find_nvidia_wine_dir || true)"
+  nv_wine_dir="$(nocx_find_nvidia_wine_dir || true)"
   if [[ -n "$nv_wine_dir" ]]; then
     for dll in nvngx_dlssg.dll nvngx_dlssd.dll; do
-      if [[ ! -e "$JAXE_LINUX_DLSS_DIR/$dll" && -e "$nv_wine_dir/$dll" ]]; then
-        ln -s "$nv_wine_dir/$dll" "$JAXE_LINUX_DLSS_DIR/$dll"
-        printf 'Linked %s -> %s\n' "$JAXE_LINUX_DLSS_DIR/$dll" "$nv_wine_dir/$dll"
+      if [[ ! -e "$NOCX_LINUX_DLSS_DIR/$dll" && -e "$nv_wine_dir/$dll" ]]; then
+        ln -s "$nv_wine_dir/$dll" "$NOCX_LINUX_DLSS_DIR/$dll"
+        printf 'Linked %s -> %s\n' "$NOCX_LINUX_DLSS_DIR/$dll" "$nv_wine_dir/$dll"
       fi
     done
   fi
 
-  dlss_src="${DLSS_SOURCE_ARG:-${JAXE_DLSS_SOURCE_DIR:-}}"
+  dlss_src="${DLSS_SOURCE_ARG:-${NOCX_DLSS_SOURCE_DIR:-}}"
   if [[ -n "$dlss_src" ]]; then
     if [[ -f "$dlss_src/nvngx_dlss.dll" ]]; then
-      ln -sf "$(jaxe_abspath "$dlss_src/nvngx_dlss.dll")" "$JAXE_LINUX_DLSS_DIR/nvngx_dlss.dll"
+      ln -sf "$(nocx_abspath "$dlss_src/nvngx_dlss.dll")" "$NOCX_LINUX_DLSS_DIR/nvngx_dlss.dll"
       printf 'Linked user-supplied nvngx_dlss.dll from %s\n' "$dlss_src"
     else
-      printf 'warning: --dlss-dir / JAXE_DLSS_SOURCE_DIR (%s) does not contain nvngx_dlss.dll\n' "$dlss_src" >&2
+      printf 'warning: --dlss-dir / NOCX_DLSS_SOURCE_DIR (%s) does not contain nvngx_dlss.dll\n' "$dlss_src" >&2
     fi
   fi
 
-  if [[ ! -e "$JAXE_LINUX_DLSS_DIR/nvngx_dlss.dll" ]]; then
+  if [[ ! -e "$NOCX_LINUX_DLSS_DIR/nvngx_dlss.dll" ]]; then
     cat <<EOF
-note: nvngx_dlss.dll was not found in $JAXE_LINUX_DLSS_DIR.
-NVIDIA DLSS upscaling requires you to supply your own nvngx_dlss.dll (not included with drivers or jaxe).
-Copy or symlink nvngx_dlss.dll into $JAXE_LINUX_DLSS_DIR, or re-run with --dlss-dir /path/to/dir.
+note: nvngx_dlss.dll was not found in $NOCX_LINUX_DLSS_DIR.
+NVIDIA DLSS upscaling requires you to supply your own nvngx_dlss.dll (not included with drivers or nocx).
+Copy or symlink nvngx_dlss.dll into $NOCX_LINUX_DLSS_DIR, or re-run with --dlss-dir /path/to/dir.
 EOF
   fi
 fi

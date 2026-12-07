@@ -3,7 +3,7 @@
   "name": "Français",
   "aliases": ["fr-FR", "fr-CA", "fr-BE", "fr-CH", "fr-LU"],
   "messages": {
-    "advisor.nv_heap_fix": "[advisor] Corrigez une fois depuis PowerShell administrateur : jaxe.exe nv-profile --mb 2048",
+    "advisor.nv_heap_fix": "[advisor] Corrigez une fois depuis PowerShell administrateur : nocx.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] Le tas de shaders NVIDIA est à 512 Mio par défaut (risque de plantage Device Lost 0x887A0005).",
     "advisor.ram_below_rated": "[advisor] La RAM fonctionne à {0} MT/s (nominale {1} MT/s — XMP/EXPO semble désactivé dans le BIOS).",
     "menu.choice.1_level_down": "1 niveau en moins",
@@ -35,7 +35,7 @@
     "menu.page_about.untested": "Lu par le titre ; effet exact sur cet hôte inconnu.",
     "menu.status.no_hooks": "Aucun hook pour cette version : les paramètres du titre ne sont pas modifiés.",
     "menu.status.this_run": "Cette session : {0}.",
-    "menu.title": "jaxe  Paramètres",
+    "menu.title": "Nocx  Paramètres",
     "menu.value.default": "défaut",
     "menu.value.title": "titre",
     "menu.when.env": "environnement",

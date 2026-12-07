@@ -3,7 +3,7 @@
   "name": "Deutsch",
   "aliases": ["de-DE", "de-AT", "de-CH", "de-LI", "de-LU"],
   "messages": {
-    "advisor.nv_heap_fix": "[advisor] Einmalig in einer Administrator-PowerShell beheben: jaxe.exe nv-profile --mb 2048",
+    "advisor.nv_heap_fix": "[advisor] Einmalig in einer Administrator-PowerShell beheben: nocx.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] Der NVIDIA-Shader-Heap steht auf Standard 512 MiB (kann 0x887A0005 Device-Lost-Abstürze auslösen).",
     "advisor.ram_below_rated": "[advisor] Desktop-RAM läuft mit {0} MT/s (Nennwert {1} MT/s — XMP/EXPO ist im BIOS offenbar aus).",
     "menu.choice.1_level_down": "1 Stufe tiefer",
@@ -35,7 +35,7 @@
     "menu.page_about.untested": "Vom Titel gelesen; Wirkung auf diesem System unbekannt.",
     "menu.status.no_hooks": "Keine Hooks für diesen Build: Spieleinstellungen bleiben unverändert.",
     "menu.status.this_run": "Dieser Lauf: {0}.",
-    "menu.title": "jaxe  Einstellungen",
+    "menu.title": "Nocx  Einstellungen",
     "menu.value.default": "Standard",
     "menu.value.title": "Titel",
     "menu.when.env": "Umgebung",

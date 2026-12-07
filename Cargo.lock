@@ -206,144 +206,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "jaxe"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "clap",
- "jaxe-core",
- "jaxe-game",
- "jaxe-hle",
- "jaxe-loader",
- "jaxe-pe",
- "jaxe-shader",
- "jaxe-tracy",
- "memchr",
- "tracing",
- "walkdir",
- "windows-sys",
-]
-
-[[package]]
-name = "jaxe-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "thiserror",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "jaxe-formats"
-version = "0.1.0"
-
-[[package]]
-name = "jaxe-game"
-version = "0.1.0"
-dependencies = [
- "jaxe-core",
- "jaxe-formats",
- "jaxe-loader",
- "memchr",
- "thiserror",
- "tracing",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "jaxe-gpu"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "cc",
- "jaxe-core",
- "jaxe-formats",
- "jaxe-pipeline",
- "jaxe-shader",
- "jaxe-tracy",
- "tracing",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "jaxe-hle"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "jaxe-core",
- "jaxe-formats",
- "jaxe-game",
- "jaxe-gpu",
- "jaxe-loader",
- "jaxe-pe",
- "jaxe-tracy",
- "opus-pure",
- "tracing",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "jaxe-loader"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "iced-x86",
- "jaxe-core",
- "jaxe-pe",
- "jaxe-tracy",
- "thiserror",
- "tracing",
- "windows-sys",
-]
-
-[[package]]
-name = "jaxe-pe"
-version = "0.1.0"
-dependencies = [
- "object",
- "thiserror",
-]
-
-[[package]]
-name = "jaxe-pipeline"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "jaxe-core",
- "jaxe-tracy",
- "tracing",
-]
-
-[[package]]
-name = "jaxe-shader"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "jaxe-tracy",
- "thiserror",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "jaxe-tracy"
-version = "0.1.0"
-dependencies = [
- "tracy-client",
- "tracy-client-sys",
- "windows-sys",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -388,6 +250,144 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "nocx"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "memchr",
+ "nocx-core",
+ "nocx-game",
+ "nocx-hle",
+ "nocx-loader",
+ "nocx-pe",
+ "nocx-shader",
+ "nocx-tracy",
+ "tracing",
+ "walkdir",
+ "windows-sys",
+]
+
+[[package]]
+name = "nocx-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "thiserror",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "nocx-formats"
+version = "0.1.0"
+
+[[package]]
+name = "nocx-game"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "nocx-core",
+ "nocx-formats",
+ "nocx-loader",
+ "thiserror",
+ "tracing",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "nocx-gpu"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "cc",
+ "nocx-core",
+ "nocx-formats",
+ "nocx-pipeline",
+ "nocx-shader",
+ "nocx-tracy",
+ "tracing",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "nocx-hle"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "nocx-core",
+ "nocx-formats",
+ "nocx-game",
+ "nocx-gpu",
+ "nocx-loader",
+ "nocx-pe",
+ "nocx-tracy",
+ "opus-pure",
+ "tracing",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "nocx-loader"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "iced-x86",
+ "nocx-core",
+ "nocx-pe",
+ "nocx-tracy",
+ "thiserror",
+ "tracing",
+ "windows-sys",
+]
+
+[[package]]
+name = "nocx-pe"
+version = "0.1.0"
+dependencies = [
+ "object",
+ "thiserror",
+]
+
+[[package]]
+name = "nocx-pipeline"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "nocx-core",
+ "nocx-tracy",
+ "tracing",
+]
+
+[[package]]
+name = "nocx-shader"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "nocx-tracy",
+ "thiserror",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "nocx-tracy"
+version = "0.1.0"
+dependencies = [
+ "tracy-client",
+ "tracy-client-sys",
+ "windows-sys",
+]
 
 [[package]]
 name = "nu-ansi-term"

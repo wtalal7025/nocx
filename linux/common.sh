@@ -1,13 +1,13 @@
-# Shared helpers for jaxe Linux build, setup, and launch scripts.
+# Shared helpers for nocx Linux build, setup, and launch scripts.
 # Sourced by linux/build.sh, linux/setup.sh, and linux/run.sh.
 
-jaxe_repo_root() {
+nocx_repo_root() {
   local script_dir
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
   (cd "$script_dir/.." && pwd -P)
 }
 
-jaxe_abspath() {
+nocx_abspath() {
   local p="$1"
   if command -v realpath >/dev/null 2>&1; then
     realpath -m "$p"
@@ -18,14 +18,14 @@ jaxe_abspath() {
   fi
 }
 
-jaxe_is_inside_repo() {
+nocx_is_inside_repo() {
   local candidate repo
-  candidate="$(jaxe_abspath "$1")"
-  repo="$(jaxe_abspath "$2")"
+  candidate="$(nocx_abspath "$1")"
+  repo="$(nocx_abspath "$2")"
   [[ "$candidate" == "$repo" || "$candidate" == "$repo/"* ]]
 }
 
-jaxe_toolchain_channel() {
+nocx_toolchain_channel() {
   local repo_root="$1"
   local file="$repo_root/rust-toolchain.toml"
   local channel=""
@@ -35,15 +35,15 @@ jaxe_toolchain_channel() {
   printf '%s\n' "${channel:-1.98.1}"
 }
 
-jaxe_to_wine_path() {
+nocx_to_wine_path() {
   local abs
-  abs="$(jaxe_abspath "$1")"
+  abs="$(nocx_abspath "$1")"
   printf 'Z:%s\n' "${abs//\//\\}"
 }
 
-jaxe_load_config() {
+nocx_load_config() {
   local repo_root="$1"
-  local cfg="${JAXE_LINUX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/jaxe/linux.env}"
+  local cfg="${NOCX_LINUX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/nocx/linux.env}"
   local -a saved_names=()
   local -A saved_vals=()
   local var
@@ -55,7 +55,7 @@ jaxe_load_config() {
       saved_names+=("$var")
       saved_vals["$var"]="${!var}"
     fi
-  done < <(compgen -e JAXE_ || true; printf '%s\n' WINEPREFIX PROTONPATH GAMEID VKD3D_CONFIG RADV_EXPERIMENTAL)
+  done < <(compgen -e NOCX_ || true; printf '%s\n' WINEPREFIX PROTONPATH GAMEID VKD3D_CONFIG RADV_EXPERIMENTAL)
 
   if [[ -f "$cfg" && "$cfg" != "/dev/null" ]]; then
     local allexport_was=0
@@ -72,36 +72,36 @@ jaxe_load_config() {
     export "$var=${saved_vals[$var]}"
   done
 
-  if [[ -n "${JAXE_HOME:-}" ]]; then
-    JAXE_LINUX_DATA="${JAXE_LINUX_DATA:-$JAXE_HOME}"
-    JAXE_LINUX_CACHE="${JAXE_LINUX_CACHE:-$JAXE_HOME/cache}"
+  if [[ -n "${NOCX_HOME:-}" ]]; then
+    NOCX_LINUX_DATA="${NOCX_LINUX_DATA:-$NOCX_HOME}"
+    NOCX_LINUX_CACHE="${NOCX_LINUX_CACHE:-$NOCX_HOME/cache}"
   else
-    JAXE_LINUX_DATA="${JAXE_LINUX_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/jaxe}"
-    JAXE_LINUX_CACHE="${JAXE_LINUX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/jaxe}"
+    NOCX_LINUX_DATA="${NOCX_LINUX_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/nocx}"
+    NOCX_LINUX_CACHE="${NOCX_LINUX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/nocx}"
   fi
 
-  if jaxe_is_inside_repo "$JAXE_LINUX_DATA" "$repo_root"; then
-    printf 'error: JAXE_LINUX_DATA (%s) must be outside the jaxe repo (%s) because of .jaxe-root.\n' "$JAXE_LINUX_DATA" "$repo_root" >&2
+  if nocx_is_inside_repo "$NOCX_LINUX_DATA" "$repo_root"; then
+    printf 'error: NOCX_LINUX_DATA (%s) must be outside the nocx repo (%s) because of .nocx-root.\n' "$NOCX_LINUX_DATA" "$repo_root" >&2
     return 1
   fi
-  if jaxe_is_inside_repo "$JAXE_LINUX_CACHE" "$repo_root"; then
-    printf 'error: JAXE_LINUX_CACHE (%s) must be outside the jaxe repo (%s) because of .jaxe-root.\n' "$JAXE_LINUX_CACHE" "$repo_root" >&2
-    return 1
-  fi
-
-  export WINEPREFIX="${WINEPREFIX:-$JAXE_LINUX_DATA/pfx}"
-  if jaxe_is_inside_repo "$WINEPREFIX" "$repo_root"; then
-    printf 'error: WINEPREFIX (%s) must be outside the jaxe repo (%s) because of .jaxe-root.\n' "$WINEPREFIX" "$repo_root" >&2
+  if nocx_is_inside_repo "$NOCX_LINUX_CACHE" "$repo_root"; then
+    printf 'error: NOCX_LINUX_CACHE (%s) must be outside the nocx repo (%s) because of .nocx-root.\n' "$NOCX_LINUX_CACHE" "$repo_root" >&2
     return 1
   fi
 
-  export JAXE_LINUX_DATA
-  export JAXE_LINUX_CACHE
-  export JAXE_LINUX_DLSS_DIR="${JAXE_LINUX_DLSS_DIR:-$JAXE_LINUX_DATA/dlss}"
-  export JAXE_LINUX_LOG="${JAXE_LINUX_LOG:-$JAXE_LINUX_DATA/play.log}"
+  export WINEPREFIX="${WINEPREFIX:-$NOCX_LINUX_DATA/pfx}"
+  if nocx_is_inside_repo "$WINEPREFIX" "$repo_root"; then
+    printf 'error: WINEPREFIX (%s) must be outside the nocx repo (%s) because of .nocx-root.\n' "$WINEPREFIX" "$repo_root" >&2
+    return 1
+  fi
+
+  export NOCX_LINUX_DATA
+  export NOCX_LINUX_CACHE
+  export NOCX_LINUX_DLSS_DIR="${NOCX_LINUX_DLSS_DIR:-$NOCX_LINUX_DATA/dlss}"
+  export NOCX_LINUX_LOG="${NOCX_LINUX_LOG:-$NOCX_LINUX_DATA/play.log}"
 }
 
-jaxe_find_proton() {
+nocx_find_proton() {
   if [[ -n "${PROTONPATH:-}" ]]; then
     if [[ -f "$PROTONPATH/proton" ]]; then
       printf '%s\n' "$PROTONPATH"
@@ -172,8 +172,8 @@ jaxe_find_proton() {
   return 1
 }
 
-jaxe_detect_gpu() {
-  local override="${JAXE_LINUX_GPU:-auto}"
+nocx_detect_gpu() {
+  local override="${NOCX_LINUX_GPU:-auto}"
   override="${override,,}"
   case "$override" in
     nvidia|amd)
@@ -202,13 +202,13 @@ jaxe_detect_gpu() {
   fi
 }
 
-jaxe_wine_system32_dir() {
+nocx_wine_system32_dir() {
   printf '%s/pfx/drive_c/windows/system32\n' "$WINEPREFIX"
 }
 
-jaxe_has_native_d3dcompiler() {
+nocx_has_native_d3dcompiler() {
   local dll size
-  dll="$(jaxe_wine_system32_dir)/d3dcompiler_47.dll"
+  dll="$(nocx_wine_system32_dir)/d3dcompiler_47.dll"
   [[ -f "$dll" ]] || return 1
   if command -v stat >/dev/null 2>&1; then
     size="$(stat -c '%s' "$dll" 2>/dev/null || echo 0)"
@@ -217,14 +217,14 @@ jaxe_has_native_d3dcompiler() {
   fi
   [[ "$size" -ge 1000000 ]]
 }
-jaxe_has_old_d3dcompiler() {
+nocx_has_old_d3dcompiler() {
   local dll
-  dll="$(jaxe_wine_system32_dir)/d3dcompiler_47.dll"
+  dll="$(nocx_wine_system32_dir)/d3dcompiler_47.dll"
   [[ -f "$dll" ]] && [[ "$(sha256sum "$dll" | cut -d ' ' -f 1)" == "e994847e01a6f1e4cbdc5a864616ac262f67ee4f14db194984661a8d927ab7f4" ]]
 }
 
 
-jaxe_find_nvidia_wine_dir() {
+nocx_find_nvidia_wine_dir() {
   local dirs=(
     "/run/opengl-driver/lib/nvidia/wine"
     "/usr/lib/nvidia/wine"
@@ -242,7 +242,7 @@ jaxe_find_nvidia_wine_dir() {
   return 1
 }
 
-jaxe_collect_pv_paths() {
+nocx_collect_pv_paths() {
   local -a raw_paths=()
   local item existing target parent
 
@@ -262,11 +262,11 @@ jaxe_collect_pv_paths() {
           raw_paths+=("$parent")
         fi
       fi
-      parent="$(jaxe_abspath "$item")"
+      parent="$(nocx_abspath "$item")"
       [[ -f "$parent" ]] && parent="$(dirname "$parent")"
       raw_paths+=("$parent")
     else
-      raw_paths+=("$(jaxe_abspath "$item")")
+      raw_paths+=("$(nocx_abspath "$item")")
     fi
   done
 
@@ -290,16 +290,16 @@ jaxe_collect_pv_paths() {
   printf '%s\n' "${filtered[*]:-}"
 }
 
-jaxe_reexec_in_nix() {
+nocx_reexec_in_nix() {
   local repo_root="$1"
   local script_path="$2"
   shift 2
-  if [[ "${JAXE_NO_NIX_AUTO:-0}" == "1" || "${JAXE_IN_NIX_SHELL:-0}" == "1" ]]; then
+  if [[ "${NOCX_NO_NIX_AUTO:-0}" == "1" || "${NOCX_IN_NIX_SHELL:-0}" == "1" ]]; then
     return 1
   fi
   if ! command -v nix >/dev/null 2>&1; then
     return 1
   fi
-  export JAXE_IN_NIX_SHELL=1
+  export NOCX_IN_NIX_SHELL=1
   exec nix develop "path:$repo_root" -c "$script_path" "$@"
 }

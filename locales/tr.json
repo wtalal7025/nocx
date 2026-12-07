@@ -3,7 +3,7 @@
   "name": "Türkçe",
   "aliases": ["tr-TR", "tr-CY"],
   "messages": {
-    "advisor.nv_heap_fix": "[advisor] Yönetici PowerShell'de bir kez düzeltin: jaxe.exe nv-profile --mb 2048",
+    "advisor.nv_heap_fix": "[advisor] Yönetici PowerShell'de bir kez düzeltin: nocx.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] NVIDIA shader yığını varsayılan 512 MiB (0x887A0005 Device Lost çökmelerine yol açabilir).",
     "advisor.ram_below_rated": "[advisor] Masaüstü RAM {0} MT/s hızında çalışıyor (nominal {1} MT/s — BIOS'ta XMP/EXPO kapalı görünüyor).",
     "menu.choice.1_level_down": "1 seviye düşük",
@@ -35,7 +35,7 @@
     "menu.page_about.untested": "Oyun tarafından okunur; bu sistemdeki etkisi bilinmiyor.",
     "menu.status.no_hooks": "Bu sürüm için hook yok: oyun ayarları değiştirilmiyor.",
     "menu.status.this_run": "Bu oturum: {0}.",
-    "menu.title": "jaxe  Ayarlar",
+    "menu.title": "Nocx  Ayarlar",
     "menu.value.default": "varsayılan",
     "menu.value.title": "oyun",
     "menu.when.env": "ortam",
