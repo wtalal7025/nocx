@@ -36,7 +36,7 @@ diagnostics = [
 # thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
 # release and diag builds.
 tracy = ["nocx-tracy/tracy"]
-# NVIDIA's Aftermath on Windows (`nocx-gpu` `aftermath.rs`, `JAXE_AFTERMATH`): built only
+# NVIDIA's Aftermath on Windows (`nocx-gpu` `aftermath.rs`, `NOCX_AFTERMATH`): built only
 # when asked for (`--features aftermath`).
 aftermath = ["nocx-hle/aftermath"]
 

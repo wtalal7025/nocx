@@ -1,11 +1,11 @@
 [env]
-# Tracy's client (`jaxe-tracy`, feature `tracy`) without call stacks: the
+# Tracy's client (`nocx-tracy`, feature `tracy`) without call stacks: the
 # layer asks for none, and on Windows their set-up loads every module's
 # symbols through DbgHelp and changes `_NT_SYMBOL_PATH`.
 TRACY_CLIENT_SYS_CXXFLAGS = "-DTRACY_NO_CALLSTACK"
 
 # Cross-compile to Windows MSVC from Linux (cargo-xwin).
-# jaxe ships only a Tracy env var here; the Windows target itself is
+# nocx ships only a Tracy env var here; the Windows target itself is
 # selected on the command line by linux/build.sh.
 [target.x86_64-pc-windows-msvc]
 linker = "lld-link"

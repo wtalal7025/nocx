@@ -1,16 +1,16 @@
-# jaxe launcher: picks a profile (High end or Low end), writes the game's settings, runs the game.
-# Settings live in jaxe.ini beside this file; every run writes logs\run-<time>.log and logs\settings-<time>.txt.
+# nocx launcher: picks a profile (High end or Low end), writes the game's settings, runs the game.
+# Settings live in nocx.ini beside this file; every run writes logs\run-<time>.log and logs\settings-<time>.txt.
 param([switch]$NoGui)
 $ErrorActionPreference = 'Stop'
 # The .cmd starts PowerShell in a visible console with -NoExit, so that if anything fails before the
 # window opens the error stays on screen. Once this script runs, hide that console.
-Add-Type -Namespace jaxeLauncher -Name Con -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);'
-if (-not $NoGui) { [void][jaxeLauncher.Con]::ShowWindow([jaxeLauncher.Con]::GetConsoleWindow(), 0) }
+Add-Type -Namespace nocxLauncher -Name Con -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);'
+if (-not $NoGui) { [void][nocxLauncher.Con]::ShowWindow([nocxLauncher.Con]::GetConsoleWindow(), 0) }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $Root = $PSScriptRoot
 $Bin = Join-Path $Root 'bin'
-$Exe = Join-Path $Bin 'jaxe.exe'
-$Ini = Join-Path $Root 'jaxe.ini'
+$Exe = Join-Path $Bin 'nocx.exe'
+$Ini = Join-Path $Root 'nocx.ini'
 $Repo = 'MrEikka/jaxe'
 
 # The title's executable and title ID come from the game folder's own MicrosoftGame.Config, so any title
@@ -32,7 +32,7 @@ function Set-Title($dir) {
     [bool]$t
 }
 $Version = if (Test-Path "$Root\version.txt") { (Get-Content "$Root\version.txt" -Raw).Trim() } else { '' }
-function Show-Msg($text, $buttons = 'OK', $icon = 'Information') { [Windows.Forms.MessageBox]::Show($text, 'jaxe', $buttons, $icon) }
+function Show-Msg($text, $buttons = 'OK', $icon = 'Information') { [Windows.Forms.MessageBox]::Show($text, 'nocx', $buttons, $icon) }
 
 function Get-Hardware {
     $gpus = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'AMD|Radeon|NVIDIA|GeForce|Intel.*Arc' -and $_.Name -notmatch 'Graphics$' })
@@ -66,11 +66,11 @@ $Defaults = [ordered]@{
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'
 }
 
-# Shader and pipeline cache: one shared folder for every jaxe install and version (%LOCALAPPDATA%\jaxe\cache, where
+# Shader and pipeline cache: one shared folder for every nocx install and version (%LOCALAPPDATA%\nocx\cache, where
 # most Windows programs keep caches). Entries are named by a hash of the translator that made them, so versions
 # share what did not change and never read another's. An install's old cache\ moves there once; a shipped
 # cache-pack\ (the release's precompiled shaders and pipeline lists) is merged in once per version.
-$Cache = Join-Path $env:LOCALAPPDATA 'jaxe\cache'
+$Cache = Join-Path $env:LOCALAPPDATA 'nocx\cache'
 # Moves (or, across drives, copies) a cache tree into the shared one. On one drive: folder renames, instant. Across
 # drives: robocopy in a window of its own showing progress, so this window never freezes on gigabytes.
 function Merge-Tree($from, $to, $move) {
@@ -92,7 +92,7 @@ function Merge-Tree($from, $to, $move) {
 function Initialize-Cache {
     New-Item -ItemType Directory -Force $Cache | Out-Null
     $old = Join-Path $Root 'cache'
-    # An install in %LOCALAPPDATA%\jaxe has the shared cache as its own cache folder: moving it into itself
+    # An install in %LOCALAPPDATA%\nocx has the shared cache as its own cache folder: moving it into itself
     # deleted the whole cache at every start (minutes of compiling, nothing kept).
     $isShared = [IO.Path]::GetFullPath($old).TrimEnd('\') -ieq [IO.Path]::GetFullPath($Cache).TrimEnd('\')
     if (-not $isShared -and (Test-Path -LiteralPath $old)) {
@@ -159,55 +159,55 @@ function Get-Launch($hw, $s) {
     # 30 game, 60 shown: the game runs at its own 30 (its clock steps in 1/30 s, so above 30 everything runs fast),
     # FSR frame generation shows 60. Needs an upscaler of ours; frame generation set here unless one was picked.
     $fg30 = $rate -eq '30 game, 60 shown'
-    $e.JAXE_FRAME_RATE = if ($rate -eq 'Uncapped') { '0' } elseif ($fg30) { '30' } else { $rate }
+    $e.NOCX_FRAME_RATE = if ($rate -eq 'Uncapped') { '0' } elseif ($fg30) { '30' } else { $rate }
     $fgPick = if ($fg30 -and $s.FrameGen -eq 'Off') { 'FSR 2x' } else { $s.FrameGen }
     $uw = Get-UltrawideSize $s.Ultrawide
-    if ($uw) { $e.JAXE_ULTRAWIDE_DLL = $UwDll; $res = "$uw ultrawide" }
-    elseif ($res -ne 'Game') { $e.JAXE_RESOLUTION = switch ($res) { '4K' { '3840x2160' } '1440p' { '2560x1440' } '936p' { '1664x936' } '720p' { '1280x720' } default { '1920x1080' } } }
-    if ($up -in 'FSR', 'XeSS') { $e.JAXE_UPSCALER = $up.ToLower(); if ($uq -ne 'Game') { $e.JAXE_UPSCALER_SCALE = switch ($uq) { 'Quality' { '0.6667' } 'Balanced' { '0.58' } default { '0.5' } } } }
-    else { $e.JAXE_UPSCALER = 'off' }  # Game or Off: none of ours
+    if ($uw) { $e.NOCX_ULTRAWIDE_DLL = $UwDll; $res = "$uw ultrawide" }
+    elseif ($res -ne 'Game') { $e.NOCX_RESOLUTION = switch ($res) { '4K' { '3840x2160' } '1440p' { '2560x1440' } '936p' { '1664x936' } '720p' { '1280x720' } default { '1920x1080' } } }
+    if ($up -in 'FSR', 'XeSS') { $e.NOCX_UPSCALER = $up.ToLower(); if ($uq -ne 'Game') { $e.NOCX_UPSCALER_SCALE = switch ($uq) { 'Quality' { '0.6667' } 'Balanced' { '0.58' } default { '0.5' } } } }
+    else { $e.NOCX_UPSCALER = 'off' }  # Game or Off: none of ours
     # Off: no upscaling at all, the game renders at the full output size (its own render scale 1/1; Game keeps its 2/3).
     if ($up -eq 'Off') { $game['scaling_mode'] = '1/1' }
     # Frame generation needs an upscaler of ours (its inputs come from the upscale): FSR unless one is picked.
-    if ($fgPick -ne 'Off' -and $e.JAXE_UPSCALER -notin 'fsr', 'xess') {
+    if ($fgPick -ne 'Off' -and $e.NOCX_UPSCALER -notin 'fsr', 'xess') {
         # Frame generation takes its inputs from our upscaler. With the upscaler off it runs FSR at native size
         # (quality 1.0: no upscaling, only the frame generation's inputs).
         $native = ($up -eq 'Off')
-        $e.JAXE_UPSCALER = 'fsr'; $up = 'FSR'
-        if ($native) { $e.JAXE_UPSCALER_SCALE = '1.0'; $uq = 'Native' }
+        $e.NOCX_UPSCALER = 'fsr'; $up = 'FSR'
+        if ($native) { $e.NOCX_UPSCALER_SCALE = '1.0'; $uq = 'Native' }
     }
     # XeSS frame generation takes the frame's inputs only while the layer's own (FSR/DLSS) frame generation is off:
     # a frame_generation=2x left in the game's settings.ini from an earlier FSR pick kept FSR running and XeSS
     # waiting (testers had to switch the F10 generator to DLSS to free it).
     if ($fgPick -eq 'Off' -or $fgPick -like 'XeSS*') { $game['frame_generation'] = 'off' }
-    if ($fgPick -eq 'FSR 2x') { $e.JAXE_FRAME_GENERATION = '2x'; $e.JAXE_FRAME_GENERATOR = 'fsr'; $game['frame_generation'] = '2x'; $game['frame_generator'] = 'fsr' }
-    elseif ($fgPick -match '^XeSS (\d)x$') { $e.JAXE_XESS_FG = $Matches[1] }
-    $e.JAXE_DISPLAY_MODE = $s.Window.ToLower()
-    $e.JAXE_CONTROLS = switch ($s.Controls) { 'Mouse and keyboard' { 'mnk' } 'Controller only' { 'pad' } default { 'auto' } }
+    if ($fgPick -eq 'FSR 2x') { $e.NOCX_FRAME_GENERATION = '2x'; $e.NOCX_FRAME_GENERATOR = 'fsr'; $game['frame_generation'] = '2x'; $game['frame_generator'] = 'fsr' }
+    elseif ($fgPick -match '^XeSS (\d)x$') { $e.NOCX_XESS_FG = $Matches[1] }
+    $e.NOCX_DISPLAY_MODE = $s.Window.ToLower()
+    $e.NOCX_CONTROLS = switch ($s.Controls) { 'Mouse and keyboard' { 'mnk' } 'Controller only' { 'pad' } default { 'auto' } }
     # Controller only: the native mouse and keyboard (aim, map, menus, key prompts) off as well.
-    if ($s.Controls -eq 'Controller only') { $e.JAXE_MNK = 0 }
+    if ($s.Controls -eq 'Controller only') { $e.NOCX_MNK = 0 }
     # Button icons in the game: Auto = PlayStation symbols with a PlayStation pad, key caps with Mouse and keyboard,
     # else the game's Xbox ones.
     switch ($s.Prompts) {
-        'Keyboard' { $e.JAXE_PROMPTS = 'keys' } 'PlayStation' { $e.JAXE_PROMPTS = 'playstation' } 'Xbox' { $e.JAXE_PROMPTS = 'xbox' }
-        default { if ($s.Controls -eq 'Mouse and keyboard') { $e.JAXE_PROMPTS = 'keys' } }
+        'Keyboard' { $e.NOCX_PROMPTS = 'keys' } 'PlayStation' { $e.NOCX_PROMPTS = 'playstation' } 'Xbox' { $e.NOCX_PROMPTS = 'xbox' }
+        default { if ($s.Controls -eq 'Mouse and keyboard') { $e.NOCX_PROMPTS = 'keys' } }
     }
     # Anti-Lag 2: not together with frame generation (it needs the generated frames' signals, not given).
-    if ($s.AntiLag -eq 'On' -and $fgPick -eq 'Off') { $e.JAXE_ANTILAG2 = 1 }
+    if ($s.AntiLag -eq 'On' -and $fgPick -eq 'Off') { $e.NOCX_ANTILAG2 = 1 }
     # AMD crash fix (RX 6000 "device removed" seconds into the world; also helped an RX 9000): descriptor heap indices
     # read as one value per wave. Auto: on for RX 6000 by the engine itself.
-    if ($s.CrashFix -eq 'On (all AMD cards)') { $e.JAXE_HEAP_FIRST_LANE = 1 } elseif ($s.CrashFix -eq 'Off') { $e.JAXE_HEAP_FIRST_LANE = 0 }
+    if ($s.CrashFix -eq 'On (all AMD cards)') { $e.NOCX_HEAP_FIRST_LANE = 1 } elseif ($s.CrashFix -eq 'Off') { $e.NOCX_HEAP_FIRST_LANE = 0 }
     # RX 6000 crashes under load (driving fast, crashes, fights: the game's mesh culling at full tilt): mesh programs
     # declare the counts they really write (indirect mesh draws with the maxima page-faulted the driver).
-    if ($s.CrashFix -ne 'Off' -and ($hw.Gen -eq 'RDNA2' -or $s.CrashFix -eq 'On (all AMD cards)')) { $e.JAXE_MESH_COUNTS = 'exact' }
-    if ($s.CrashData -eq 'On') { $e.JAXE_D3D12_DRED = 1 }
-    if ($s.Overlay -eq 'On') { $e.JAXE_PERF_OVERLAY = 1 }
-    if ($s.Compile -eq 'Smooth') { $e.JAXE_PIPELINE_SMOOTH = 1 }
+    if ($s.CrashFix -ne 'Off' -and ($hw.Gen -eq 'RDNA2' -or $s.CrashFix -eq 'On (all AMD cards)')) { $e.NOCX_MESH_COUNTS = 'exact' }
+    if ($s.CrashData -eq 'On') { $e.NOCX_D3D12_DRED = 1 }
+    if ($s.Overlay -eq 'On') { $e.NOCX_PERF_OVERLAY = 1 }
+    if ($s.Compile -eq 'Smooth') { $e.NOCX_PIPELINE_SMOOTH = 1 }
     # Low end: fewer pipeline compile threads beside the game (less CPU and RAM at once).
     # (Only on smaller CPUs: on 12+ threads fewer workers only made the once-per-version compile slower.)
-    if ($low -and $hw.Threads -lt 12) { $e.JAXE_PRELOAD_THREADS = 'medium' }
+    if ($low -and $hw.Threads -lt 12) { $e.NOCX_PRELOAD_THREADS = 'medium' }
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
-    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+)=(.*)$') { $e[$Matches[1]] = $Matches[2].Trim() } }
+    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(NOCX_\w+)=(.*)$') { $e[$Matches[1]] = $Matches[2].Trim() } }
     $cmd = @('--console', $(if ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
     # ponytail: a fixed 2 GB streamed-memory budget on 8 GB cards; measure and tune per card size.
     if ($low -and $hw.VramGB -le 8) { $cmd += @('--stream-budget', '2000') }
@@ -215,7 +215,7 @@ function Get-Launch($hw, $s) {
     if ($fgPick -ne 'Off') { $sum += " + $($fgPick) frame gen" }
     if ($s.Compile -eq 'Smooth') { $sum += ', smooth compiles' }
     if ($s.ModMenu -eq 'On') { $sum += ', mod menu' }
-    if ($e.JAXE_ANTILAG2) { $sum += ', Anti-Lag 2' }
+    if ($e.NOCX_ANTILAG2) { $sum += ', Anti-Lag 2' }
     elseif ($s.AntiLag -eq 'On') { $sum += ', Anti-Lag 2 OFF (it does not work with frame generation; pick 60/Uncapped fps and frame gen Off)' }
     [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum }
 }
@@ -237,9 +237,9 @@ function Set-GameSettings($game) {
 }
 
 function Test-Ready($s) {
-    if (-not (Test-Path -LiteralPath $Exe)) { Show-Msg "bin\jaxe.exe is missing from $Root.`nExtract the release zip again (some antivirus tools quarantine it)." 'OK' 'Error' | Out-Null; return $false }
+    if (-not (Test-Path -LiteralPath $Exe)) { Show-Msg "bin\nocx.exe is missing from $Root.`nExtract the release zip again (some antivirus tools quarantine it)." 'OK' 'Error' | Out-Null; return $false }
     if (-not $s.GameDir -or -not (Set-Title $s.GameDir) -or -not (Test-Path -LiteralPath (Join-Path $s.GameDir $GameExeName))) { Show-Msg "Pick the game folder first (the one with MicrosoftGame.Config and the game's .exe)." 'OK' 'Warning' | Out-Null; return $false }
-    $running = @(Get-Process jaxe -ErrorAction SilentlyContinue)
+    $running = @(Get-Process nocx -ErrorAction SilentlyContinue)
     if ($running) {
         if ((Show-Msg "The game is already running (it may still be starting, or be stuck with no window).`n`nEnd it and start again?" 'YesNo' 'Question') -ne 'Yes') { return $false }
         $running | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -261,8 +261,8 @@ function Set-ModMenu($on) {
 }
 
 # Ultrawide: the community ultrawide mod (wider output sizes with the right field of view and HUD), fetched once from
-# its author's GitHub release (pinned, hash-checked) into ultrawide\, not shipped with us. jaxe.exe loads it itself
-# (JAXE_ULTRAWIDE_DLL). Its options file is told the size; FOV and HUD settings stay as the player sets them there.
+# its author's GitHub release (pinned, hash-checked) into ultrawide\, not shipped with us. nocx.exe loads it itself
+# (NOCX_ULTRAWIDE_DLL). Its options file is told the size; FOV and HUD settings stay as the player sets them there.
 $UwUrl = 'https://github.com/outcome/VI-Ultrawide/releases/download/v0.1.6/dxgi.dll'
 $UwSha = '668A2831C01467D7D9375156E5836AEFAF5FCB9A94F9C850ECAC63C3BA7E41DA'
 $UwDir = Join-Path $Root 'ultrawide'
@@ -311,13 +311,13 @@ $XessSha = '88B8A373F30E33F3558A77A93E634F11B8132FC3047EA1A8EDEEAD32B8471990'
 function Get-Xess {
     $dir = Join-Path $Bin 'xess'
     if (@('libxess.dll', 'libxess_fg.dll', 'libxell.dll' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_)) }).Count -eq 0) { return $true }
-    $tmp = Join-Path $env:TEMP "jaxe-xess-$(Get-Random)"
+    $tmp = Join-Path $env:TEMP "nocx-xess-$(Get-Random)"
     try {
         New-Item -ItemType Directory -Force $tmp, $dir | Out-Null
         $zip = Join-Path $tmp 'xess.zip'
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest $XessUrl -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 900
+        Invoke-WebRequest $XessUrl -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'nocx-launcher' } -TimeoutSec 900
         if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $XessSha) { throw 'hash mismatch' }
         Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x')
         foreach ($f in 'libxess.dll', 'libxess_fg.dll', 'libxell.dll') { Copy-Item -LiteralPath (Join-Path $tmp "x\bin\$f") $dir -Force }
@@ -335,27 +335,27 @@ function Start-Game($s, $hw) {
     Initialize-Cache
     Install-BundledSave
     $l = Get-Launch $hw $s
-    if ($l.Env.JAXE_ULTRAWIDE_DLL -and -not (Get-UltrawideMod (Get-UltrawideSize $s.Ultrawide))) {
+    if ($l.Env.NOCX_ULTRAWIDE_DLL -and -not (Get-UltrawideMod (Get-UltrawideSize $s.Ultrawide))) {
         Show-Msg "The ultrawide mod could not be downloaded (offline?). The game starts at the profile's own size, with bars." | Out-Null
-        $l.Env.Remove('JAXE_ULTRAWIDE_DLL')
+        $l.Env.Remove('NOCX_ULTRAWIDE_DLL')
     }
-    if (($l.Env.JAXE_UPSCALER -eq 'xess' -or $l.Env.JAXE_XESS_FG) -and -not (Get-Xess)) {
+    if (($l.Env.NOCX_UPSCALER -eq 'xess' -or $l.Env.NOCX_XESS_FG) -and -not (Get-Xess)) {
         Show-Msg "Intel's XeSS files could not be downloaded (offline?). FSR is used instead this time." | Out-Null
-        if ($l.Env.JAXE_UPSCALER -eq 'xess') { $l.Env.JAXE_UPSCALER = 'fsr' }
-        if ($l.Env.JAXE_XESS_FG) { $l.Env.Remove('JAXE_XESS_FG'); $l.Env.JAXE_FRAME_GENERATION = '2x'; $l.Env.JAXE_FRAME_GENERATOR = 'fsr' }
+        if ($l.Env.NOCX_UPSCALER -eq 'xess') { $l.Env.NOCX_UPSCALER = 'fsr' }
+        if ($l.Env.NOCX_XESS_FG) { $l.Env.Remove('NOCX_XESS_FG'); $l.Env.NOCX_FRAME_GENERATION = '2x'; $l.Env.NOCX_FRAME_GENERATOR = 'fsr' }
     }
     Set-GameSettings $l.Game
-    Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" }
-    $env:JAXE_GAME_DIR = $s.GameDir
-    $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = "$Root\data"
-    $env:JAXE_FSR_PATH = "$Bin\fsr"; $env:JAXE_DLSS_PATH = "$Bin\dlss"; $env:JAXE_XESS_PATH = "$Bin\xess"
+    Get-ChildItem env: | Where-Object Name -match '^NOCX_' | ForEach-Object { Remove-Item "env:$($_.Name)" }
+    $env:NOCX_GAME_DIR = $s.GameDir
+    $env:NOCX_CACHE_DIR = $Cache; $env:NOCX_DATA_DIR = "$Root\data"
+    $env:NOCX_FSR_PATH = "$Bin\fsr"; $env:NOCX_DLSS_PATH = "$Bin\dlss"; $env:NOCX_XESS_PATH = "$Bin\xess"
     foreach ($k in $l.Env.Keys) { Set-Item "env:$k" ([string]$l.Env[$k]) }
     New-Item -ItemType Directory -Force "$Root\logs", "$Root\data" | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $log = "$Root\logs\run-$stamp.log"
     @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary, "command: $($l.Cmd -join ' ')") +
         ($l.Game.GetEnumerator() | Sort-Object Name | ForEach-Object { "game: $($_.Name) = $($_.Value)" }) +
-        (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) |
+        (Get-ChildItem env: | Where-Object Name -match '^NOCX_' | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) |
         Set-Content "$Root\logs\settings-$stamp.txt"
     $a = @('run', "`"$(Join-Path $s.GameDir $GameExeName)`"", '--execute') + $l.Cmd + @('--')
     if ($s.Intro -eq 'Skip') { $a += '-skipToIIS' }
@@ -364,7 +364,7 @@ function Start-Game($s, $hw) {
 }
 
 function Reset-Shaders {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then use Fix Shaders.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process nocx -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then use Fix Shaders.' 'OK' 'Warning' | Out-Null; return }
     if (-not (Test-Path -LiteralPath $Cache)) { Show-Msg 'There is no shader cache to reset.' | Out-Null; return }
     $parent = Split-Path $Cache
     $old = Join-Path $parent "cache-old-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
@@ -384,7 +384,7 @@ function Install-BundledSave {
 
 function Import-Save {
     if (-not (Set-Title $s.GameDir)) { Show-Msg "Pick the game folder first (the one with MicrosoftGame.Config and the game's .exe)." 'OK' 'Warning' | Out-Null; return }
-    $d = New-Object Windows.Forms.OpenFileDialog -Property @{ Filter = 'Save zip or another install (jaxe.exe)|*.zip;jaxe.exe'; Title = 'Pick a save zip (SARCxxxx~...zip) or the jaxe.exe of another install' }
+    $d = New-Object Windows.Forms.OpenFileDialog -Property @{ Filter = 'Save zip or another install (nocx.exe)|*.zip;nocx.exe'; Title = 'Pick a save zip (SARCxxxx~...zip) or the nocx.exe of another install' }
     if ($d.ShowDialog() -ne 'OK') { return }
     Import-SaveFrom $d.FileName $false
 }
@@ -394,7 +394,7 @@ function Import-SaveFrom($file, $quiet) {
     $d = [pscustomobject]@{ FileName = $file }
     $here = Join-Path $data $id
     $backup = Join-Path $data "save-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-    $tmp = Join-Path $env:TEMP "jaxe-save-$(Get-Random)"
+    $tmp = Join-Path $env:TEMP "nocx-save-$(Get-Random)"
     $replace = {
         param($src, $part)
         $to = Join-Path $here $part
@@ -406,7 +406,7 @@ function Import-SaveFrom($file, $quiet) {
         if ($d.FileName -like '*.exe') {
             $dir = Split-Path $d.FileName
             $mine = [IO.Path]::GetFullPath($here).TrimEnd('\')
-            $from = @((Join-Path $dir "data\$id"), (Join-Path (Split-Path $dir) "data\$id"), (Join-Path $env:LOCALAPPDATA "jaxe\data\$id")) |
+            $from = @((Join-Path $dir "data\$id"), (Join-Path (Split-Path $dir) "data\$id"), (Join-Path $env:LOCALAPPDATA "nocx\data\$id")) |
                 Where-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') -ne $mine -and (Test-Path -LiteralPath (Join-Path $_ 'saves')) } | Select-Object -First 1
             if (-not $from) { Show-Msg 'No save for this game found for that install. Nothing was imported.' 'OK' 'Error' | Out-Null; return }
             foreach ($part in 'saves', 'storage') { if (Test-Path -LiteralPath (Join-Path $from $part)) { & $replace (Join-Path $from $part) $part } }
@@ -432,39 +432,39 @@ function Import-SaveFrom($file, $quiet) {
 }
 
 function ConvertTo-Version($tag) { if ("$tag" -match '^v?(\d+(\.\d+){1,3})') { [version]$Matches[1] } }
-# The release zip of this build is jaxe-v<version>.zip; it is unpacked over this install, keeping what the
+# The release zip of this build is nocx-v<version>.zip; it is unpacked over this install, keeping what the
 # player made (settings, saves, shader cache, logs).
 function Install-Update($r) {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update.' 'OK' 'Warning' | Out-Null; return }
-    $asset = @($r.assets | Where-Object { $_.name -like 'jaxe-v*.zip' }) | Select-Object -First 1
+    if (Get-Process nocx -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update.' 'OK' 'Warning' | Out-Null; return }
+    $asset = @($r.assets | Where-Object { $_.name -like 'nocx-v*.zip' }) | Select-Object -First 1
     if (-not $asset) { Show-Msg 'The release has no zip for this build. Opening its page instead.' | Out-Null; Start-Process $r.html_url; return }
-    $tmp = Join-Path $env:TEMP "jaxe-update-$(Get-Random)"
-    $keep = 'jaxe.ini', 'data', 'cache', 'logs', 'ultrawide'
+    $tmp = Join-Path $env:TEMP "nocx-update-$(Get-Random)"
+    $keep = 'nocx.ini', 'data', 'cache', 'logs', 'ultrawide'
     try {
         New-Item -ItemType Directory -Force $tmp | Out-Null
         $zip = Join-Path $tmp $asset.name
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 600
+        Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'nocx-launcher' } -TimeoutSec 600
         $out = Join-Path $tmp 'x'
         Expand-Archive -LiteralPath $zip -DestinationPath $out
-        $src = @(Get-ChildItem -LiteralPath $out -Recurse -Filter 'jaxe.ps1' | Sort-Object { $_.FullName.Length }) | Select-Object -First 1
+        $src = @(Get-ChildItem -LiteralPath $out -Recurse -Filter 'nocx.ps1' | Sort-Object { $_.FullName.Length }) | Select-Object -First 1
         if (-not $src) { throw 'the zip has no launcher' }
         foreach ($item in Get-ChildItem -LiteralPath $src.DirectoryName -Force) {
             if ($keep -contains $item.Name -and (Test-Path -LiteralPath (Join-Path $Root $item.Name))) { continue }
             Copy-Item -LiteralPath $item.FullName -Destination $Root -Recurse -Force
         }
         Show-Msg "Updated to $($r.tag_name). The launcher starts again." | Out-Null
-        Start-Process -FilePath (Join-Path $Root 'jaxe Launcher.cmd') -WorkingDirectory $Root
+        Start-Process -FilePath (Join-Path $Root 'nocx Launcher.cmd') -WorkingDirectory $Root
         if ($f) { $f.Close() }
     } catch { Show-Msg "Update failed: $($_.Exception.Message)`nYour settings and saves were not touched; the release page opens." 'OK' 'Error' | Out-Null; Start-Process $r.html_url }
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
 function Check-Update {
-    try { $r = Invoke-RestMethod "https://git.gtahub.st/api/v1/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 10 }
+    try { $r = Invoke-RestMethod "https://git.gtahub.st/api/v1/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'nocx-launcher' } -TimeoutSec 10 }
     catch { Show-Msg "Could not check for updates: $($_.Exception.Message)" 'OK' 'Warning' | Out-Null; return }
-    $asset = @($r.assets | Where-Object { $_.name -like 'jaxe-v*.zip' }) | Select-Object -First 1
-    $latest = if ($asset -and $asset.name -match '^jaxe-v(.+)\.zip$') { $Matches[1] } else { $null }
+    $asset = @($r.assets | Where-Object { $_.name -like 'nocx-v*.zip' }) | Select-Object -First 1
+    $latest = if ($asset -and $asset.name -match '^nocx-v(.+)\.zip$') { $Matches[1] } else { $null }
     if (-not $latest) { Show-Msg 'No release of this build yet.' | Out-Null; return }
     $new = ConvertTo-Version $latest; $mine = ConvertTo-Version $Version
     if (-not $mine -or ($new -and $new -gt $mine)) {
@@ -479,19 +479,19 @@ function Get-MenuVersion { $v = Join-Path $Root 'menyoo\version.txt'; if (Test-P
 function Get-MenuLatest {
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        Invoke-RestMethod "https://api.github.com/repos/$MenuRepo/releases/latest" -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 10
+        Invoke-RestMethod "https://api.github.com/repos/$MenuRepo/releases/latest" -Headers @{ 'User-Agent' = 'nocx-launcher' } -TimeoutSec 10
     } catch { $null }
 }
 function Update-ModMenu($r) {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update the mod menu.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process nocx -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update the mod menu.' 'OK' 'Warning' | Out-Null; return }
     $asset = @($r.assets | Where-Object { $_.name -like '*Windows-x64.zip' }) | Select-Object -First 1
     if (-not $asset) { Show-Msg 'That release has no Windows zip. Opening its page instead.' | Out-Null; Start-Process $r.html_url; return }
-    $tmp = Join-Path $env:TEMP "jaxe-menu-$(Get-Random)"
+    $tmp = Join-Path $env:TEMP "nocx-menu-$(Get-Random)"
     try {
         New-Item -ItemType Directory -Force $tmp | Out-Null
         $zip = Join-Path $tmp 'menu.zip'
         $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 600
+        Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'nocx-launcher' } -TimeoutSec 600
         Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x')
         $dll = @(Get-ChildItem -LiteralPath (Join-Path $tmp 'x') -Recurse -Filter 'dxgi.dll') | Select-Object -First 1
         if (-not $dll) { throw 'the zip has no dxgi.dll' }
@@ -518,18 +518,18 @@ function Check-ModMenu {
     if ((Show-Msg "Mod menu $($r.tag_name) is out (you have $(if ($mine) { $mine } else { 'none' })). Install it now?" 'YesNo' 'Question') -eq 'Yes') { Update-ModMenu $r }
 }
 
-# A desktop shortcut with jaxe's icon, made once (deleting it is respected: jaxe.ini remembers it was made).
+# A desktop shortcut with nocx's icon, made once (deleting it is respected: nocx.ini remembers it was made).
 function New-DesktopShortcut($s) {
     if ($s.Shortcut -eq 'Made') { return }
     try {
-        $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'jaxe.lnk'
+        $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'nocx.lnk'
         $sh = New-Object -ComObject WScript.Shell
         $l = $sh.CreateShortcut($lnk)
         $l.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $l.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
         $l.WorkingDirectory = $Root
-        $l.IconLocation = "$(Join-Path $Root 'jaxe.ico'),0"
-        $l.Description = 'jaxe launcher'
+        $l.IconLocation = "$(Join-Path $Root 'nocx.ico'),0"
+        $l.Description = 'nocx launcher'
         $l.Save()
         $s.Shortcut = 'Made'; Save-Settings $s
     } catch { }
@@ -537,7 +537,7 @@ function New-DesktopShortcut($s) {
 
 # The game's settings file back to defaults (the F10 menu's choices included); the launcher's own settings stay.
 function Reset-GameSettings {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process nocx -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
     if (-not (Set-Title $s.GameDir)) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }
     $file = Join-Path $Root "data\$TitleId\settings.ini"
     if (Test-Path -LiteralPath $file) { Move-Item -LiteralPath $file "$file.old" -Force }
@@ -548,14 +548,14 @@ function Save-Logs {
     $logs = Join-Path $Root 'logs'
     $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
     if (-not $files) { Show-Msg 'There are no logs yet: play once first.' | Out-Null; return }
-    $tmp = Join-Path $env:TEMP "jaxe-logs-$(Get-Random)"
+    $tmp = Join-Path $env:TEMP "nocx-logs-$(Get-Random)"
     New-Item -ItemType Directory -Force $tmp | Out-Null
     foreach ($f in $files) {
         $text = [IO.File]::ReadAllText($f.FullName) -replace [regex]::Escape($env:USERNAME), 'user'
         [IO.File]::WriteAllText((Join-Path $tmp $f.Name), $text)
     }
     if ($TitleId -and (Test-Path -LiteralPath (Join-Path $Root "data\$TitleId\settings.ini"))) { Copy-Item -LiteralPath (Join-Path $Root "data\$TitleId\settings.ini") $tmp }
-    $zip = Join-Path ([Environment]::GetFolderPath('Desktop')) "jaxe-logs-$(Get-Date -Format 'yyyyMMdd-HHmmss').zip"
+    $zip = Join-Path ([Environment]::GetFolderPath('Desktop')) "nocx-logs-$(Get-Date -Format 'yyyyMMdd-HHmmss').zip"
     Compress-Archive -Path (Join-Path $tmp '*') -DestinationPath $zip -Force
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     Show-Msg "Logs saved to your desktop:`n$zip`nAttach that zip to your report." | Out-Null
@@ -563,14 +563,14 @@ function Save-Logs {
 }
 # Compiles every shader pipeline earlier runs met, in a window of its own with progress, without the game (all cores).
 function Start-Compile {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process nocx -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
     if (-not (Test-Path -LiteralPath $Exe)) { return }
     Initialize-Cache
-    $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = "$Root\data"; $env:JAXE_GAME_DIR = $s.GameDir
+    $env:NOCX_CACHE_DIR = $Cache; $env:NOCX_DATA_DIR = "$Root\data"; $env:NOCX_GAME_DIR = $s.GameDir
     $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -Wait -PassThru
     if ($p.ExitCode -eq 3) { Show-Msg "Nothing to compile yet.`nThe list of the game's shaders is made while you play: play once (the first start compiles as it goes), then Compile Shaders makes them all ahead of time after updates." 'OK' 'Information' | Out-Null; return }
     if ($p.ExitCode -ne 0) { Show-Msg "Compiling stopped with an error (code $($p.ExitCode)). Tools > Save Logs and post the zip in bug-reports." 'OK' 'Warning' | Out-Null; return }
-    Show-Msg 'Shaders compiled. The game starts without compiling now (until a driver or jaxe update).' | Out-Null
+    Show-Msg 'Shaders compiled. The game starts without compiling now (until a driver or nocx update).' | Out-Null
 }
 
 # ---------- window ----------
@@ -580,7 +580,7 @@ $s = Load-Settings
 if ($s.CacheDir) { $Cache = $s.CacheDir }
 if ($NoGui) { Start-Game $s $hw; exit }
 
-Add-Type -Namespace jaxeLauncher -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(System.IntPtr h, int a, ref int v, int s);'
+Add-Type -Namespace nocxLauncher -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(System.IntPtr h, int a, ref int v, int s);'
 
 # ---- look ----
 $Red    = [Drawing.Color]::FromArgb(237, 28, 36)
@@ -636,7 +636,7 @@ $help = @{
     CrashData      = "Only when the game crashes ('device removed'): the driver keeps what the card was doing, so the log names the shader that crashed. A little slower. Turn it on, play until it crashes, then Tools > Save Logs and send the zip."
     Prompts        = "Which button icons the game shows. Auto: PlayStation symbols with a DualSense/DualShock connected, key caps with Mouse and keyboard, else Xbox. Takes effect at the next start."
     Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
-    Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here."
+    Extra          = "For testing: KEY=value pairs separated by ';' (only NOCX_ names), applied last over everything above. Leave empty unless told what to put here."
 }
 
 # ---- state ----
@@ -838,12 +838,12 @@ Add-Tool $pTo 'Compile Shaders' "Compile every shader the game has met, now, usi
 Add-Tool $pTo 'Save Logs' "Put the newest logs and settings into one zip on your desktop, for a bug report." { Save-Logs }
 Add-Tool $pTo 'Reset Game Settings' "Put the in-game (F10) settings back to defaults. The launcher's choices stay." { Read-Form; Reset-GameSettings }
 Add-Tool $pTo 'Fix Shaders' "Move the shader cache aside when the picture looks broken or the game crashes on load. The next start compiles everything again." { Reset-Shaders }
-Add-Tool $pTo 'Shader Cache Folder' "Where the compiled shaders are kept (several GB). Default: %LOCALAPPDATA%\jaxe\cache on C:. Pick a folder on another drive to move the cache there; it is moved, nothing is compiled again." {
+Add-Tool $pTo 'Shader Cache Folder' "Where the compiled shaders are kept (several GB). Default: %LOCALAPPDATA%\nocx\cache on C:. Pick a folder on another drive to move the cache there; it is moved, nothing is compiled again." {
     Read-Form
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process nocx -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
     $fd = New-Object Windows.Forms.FolderBrowserDialog -Property @{ Description = "Folder for the shader cache (now: $Cache)"; ShowNewFolderButton = $true }
     if ($fd.ShowDialog() -ne 'OK') { return }
-    $new = Join-Path $fd.SelectedPath 'jaxe-cache'
+    $new = Join-Path $fd.SelectedPath 'nocx-cache'
     if ([IO.Path]::GetFullPath($new).TrimEnd([char]92) -ieq [IO.Path]::GetFullPath($Cache).TrimEnd([char]92)) { return }
     if (Test-Path -LiteralPath $Cache) { if ($f) { $f.Hide() }; $ok = Merge-Tree $Cache $new $true; if ($f) { $f.Show() }; if (-not $ok) { Show-Msg 'Moving the cache failed (disk full?). It stays where it was.' 'OK' 'Warning' | Out-Null; return } }
     else { New-Item -ItemType Directory -Force $new | Out-Null }
@@ -851,19 +851,19 @@ Add-Tool $pTo 'Shader Cache Folder' "Where the compiled shaders are kept (severa
     Show-Msg "The shader cache is now in $new." | Out-Null
 }
 Add-Tool $pTo 'Import Save Folder' "Pick a folder (not zipped) that holds your save: the SARC0000~... folders, or a folder above them (a whole old install's data folder works). The save you have now is backed up first." { Read-Form; if (-not (Set-Title $s.GameDir)) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }; $fd = New-Object Windows.Forms.FolderBrowserDialog -Property @{ Description = 'The folder that holds your save (SARC... folders inside)' }; if ($fd.ShowDialog() -eq 'OK') { Import-SaveFrom $fd.SelectedPath $false } }
-Add-Tool $pTo 'Import Save' "Pick a zip holding your save (the SARC0000~... folders, at any depth), or the jaxe.exe of another install to copy its save. Your current save is backed up first." { Read-Form; Import-Save }
+Add-Tool $pTo 'Import Save' "Pick a zip holding your save (the SARC0000~... folders, at any depth), or the nocx.exe of another install to copy its save. Your current save is backed up first." { Read-Form; Import-Save }
 Add-Tool $pTo 'Open Logs' "Every run writes a log and the exact settings it used. Attach these when reporting a problem." { New-Item -ItemType Directory -Force "$Root\logs" | Out-Null; Start-Process "$Root\logs" }
 Add-Tool $pTo 'Get XeSS' "Download and set up Intel XeSS (upscaler and frame generation) from Intel's own release, about 60 MB. Also happens by itself the first time XeSS is picked." { if (Get-Xess) { Show-Msg "Intel XeSS is set up in bin\xess. Pick XeSS under Graphics > Upscaler or Frame generation." | Out-Null } else { Show-Msg "XeSS could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
 Add-Tool $pTo 'Mod Menu Update' "Get the newest Menyoo mod menu from its author's release page. Your menu config stays." { Check-ModMenu }
 Add-Tool $pTo 'Export Settings' "Save all launcher settings to a file (to keep them, move them to another PC or share them). The game folder is left out; the shader cache folder too." {
     Read-Form; Save-Settings $s
-    $d = New-Object Windows.Forms.SaveFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini)|*.jaxe.ini'; FileName = 'my-settings.jaxe.ini' }
+    $d = New-Object Windows.Forms.SaveFileDialog -Property @{ Filter = 'nocx settings (*.nocx.ini)|*.nocx.ini'; FileName = 'my-settings.nocx.ini' }
     if ($d.ShowDialog() -ne 'OK') { return }
     $s.GetEnumerator() | Where-Object { $choices.Contains($_.Key) } | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $d.FileName -Encoding UTF8
     Show-Msg "Settings saved to $($d.FileName)." | Out-Null
 }
 Add-Tool $pTo 'Import Settings' "Load launcher settings from an exported file. Your game folder, shader cache folder and Advanced switches stay as they are." {
-    $d = New-Object Windows.Forms.OpenFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini;*.ini)|*.jaxe.ini;*.ini' }
+    $d = New-Object Windows.Forms.OpenFileDialog -Property @{ Filter = 'nocx settings (*.nocx.ini;*.ini)|*.nocx.ini;*.ini' }
     if ($d.ShowDialog() -ne 'OK') { return }
     $n = 0
     foreach ($line in Get-Content -LiteralPath $d.FileName) {
@@ -871,7 +871,7 @@ Add-Tool $pTo 'Import Settings' "Load launcher settings from an exported file. Y
         # Advanced switches (some name a DLL or a path to load) or anything else free-form.
         if ($line -match '^(\w+)=(.*)$' -and $choices.Contains($Matches[1]) -and ($choices[$Matches[1]] -contains $Matches[2])) { $s[$Matches[1]] = $Matches[2]; $n++ }
     }
-    if ($n -eq 0) { Show-Msg 'No jaxe settings found in that file.' 'OK' 'Warning' | Out-Null; return }
+    if ($n -eq 0) { Show-Msg 'No nocx settings found in that file.' 'OK' 'Warning' | Out-Null; return }
     foreach ($k in @($boxes.Keys)) { Set-Val $k }
     Save-Settings $s; Show-Tier
     Show-Msg "$n settings loaded." | Out-Null
@@ -919,7 +919,7 @@ $sidebar = New-Object Windows.Forms.Panel -Property @{ Dock = 'Left'; Width = 20
 $playHost = New-Object Windows.Forms.Panel -Property @{ Dock = 'Bottom'; Height = 92; BackColor = $Side }
 $playHost.Controls.Add($play)
 $sidebar.Controls.Add($playHost)
-$sidebar.Controls.Add((New-Lbl 'jaxe' 22 16 160 44 $Red (New-Object Drawing.Font('Segoe UI Semibold', 24))))
+$sidebar.Controls.Add((New-Lbl 'nocx' 22 16 160 44 $Red (New-Object Drawing.Font('Segoe UI Semibold', 24))))
 $sidebar.Controls.Add((New-Lbl $(if ($Version) { $Version } else { 'version unknown' }) 25 62 160 20 $Muted (New-Object Drawing.Font('Segoe UI', 8.5))))
 $accent = New-Object Windows.Forms.Panel -Property @{ Size = (New-Object Drawing.Size(4, 44)); BackColor = $Red; Location = (New-Object Drawing.Point(0, 104)) }
 $sidebar.Controls.Add($accent)
@@ -944,8 +944,8 @@ function Select-Page($i) {
 }
 
 # ---- form ----
-$f = New-Object Windows.Forms.Form -Property @{ Text = "jaxe $Version".Trim(); ClientSize = (New-Object Drawing.Size(920, 684)); FormBorderStyle = 'Sizable'; MaximizeBox = $true; MinimumSize = (New-Object Drawing.Size(936, 723)); BackColor = $Bg; ForeColor = $Text; Font = $fBase }
-$ico = Join-Path $Root 'jaxe.ico'
+$f = New-Object Windows.Forms.Form -Property @{ Text = "nocx $Version".Trim(); ClientSize = (New-Object Drawing.Size(920, 684)); FormBorderStyle = 'Sizable'; MaximizeBox = $true; MinimumSize = (New-Object Drawing.Size(936, 723)); BackColor = $Bg; ForeColor = $Text; Font = $fBase }
+$ico = Join-Path $Root 'nocx.ico'
 if (Test-Path -LiteralPath $ico) { $f.Icon = New-Object Drawing.Icon($ico) }
 New-DesktopShortcut $s
 $f.Controls.Add($pagesHost)
@@ -953,7 +953,7 @@ $f.Controls.Add($descPanel)
 $f.Controls.Add($bar)
 $f.Controls.Add($sidebar)
 $f.Add_FormClosing({ try { Read-Form; Save-Settings $s } catch { } })
-$f.Add_Shown({ try { $v = 1; foreach ($a in 20, 19) { [void][jaxeLauncher.Dwm]::DwmSetWindowAttribute($f.Handle, $a, [ref]$v, 4) } } catch { } })
+$f.Add_Shown({ try { $v = 1; foreach ($a in 20, 19) { [void][nocxLauncher.Dwm]::DwmSetWindowAttribute($f.Handle, $a, [ref]$v, 4) } } catch { } })
 
 $script:ready = $true
 Update-Folder
@@ -966,6 +966,6 @@ $f.Location = New-Object Drawing.Point(($work.X + [math]::Max(0, ($work.Width - 
 [void]$f.ShowDialog()
 [Environment]::Exit(0)
 } catch {
-    [void][Windows.Forms.MessageBox]::Show("The launcher hit an error:`n`n$($_.Exception.Message)`n`n$($_.InvocationInfo.PositionMessage)", 'jaxe', 'OK', 'Error')
+    [void][Windows.Forms.MessageBox]::Show("The launcher hit an error:`n`n$($_.Exception.Message)`n`n$($_.InvocationInfo.PositionMessage)", 'nocx', 'OK', 'Error')
     [Environment]::Exit(1)
 }
