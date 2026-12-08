@@ -32,41 +32,40 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install toolchain packages
+        # ubuntu-24.04 (noble) tops out at clang-18 in its own archive, and
+        # MSVC's STL refuses anything older than Clang 19:
+        #   yvals_core.h(908,1): error: static assertion failed:
+        #   error STL1000: Unexpected compiler version, expected Clang 19.0.0
+        #   or newer
+        # apt.llvm.org builds clang 21 for noble, so that is where the
+        # toolchain comes from. Version pinned rather than "latest" so a
+        # release tag rebuilds with the same compiler.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang-18 lld-18 llvm-18 curl ca-certificates
+          sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-21.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21
 
-      - name: Provide the LLVM tools on PATH
-        # Ubuntu installs the versioned LLVM tools only under
-        # /usr/lib/llvm-18/bin and puts nothing in /usr/bin, while the build
-        # asks for unsuffixed names. Three tools are affected:
+      - name: Put the LLVM tools on PATH
+        # llvm.org installs the tools under /usr/lib/llvm-21/bin and puts
+        # nothing in /usr/bin, while the build asks for unsuffixed names:
+        #   lld-link  - cc-rs and xwin need the linker
+        #   llvm-ar   - cc-rs needs it for blake3's C code
+        # Unlike Ubuntu's clang-18, llvm.org's clang-21 does ship a real
+        # clang-cl binary in that directory, so no symlink is needed.
         #
-        #   clang-cl  - no Ubuntu package provides it at all. clang picks its
-        #               driver mode from argv[0], so a symlink named clang-cl
-        #               is a real clang-cl: it reports
-        #               Target: x86_64-pc-windows-msvc and accepts CL-only
-        #               /Brepro, while the same binary named clang reports
-        #               x86_64-pc-linux-gnu. Debian and pikaOS add this
-        #               wrapper; Ubuntu does not.
-        #   lld-link  - shipped only as /usr/bin/lld-link-18.
-        #   llvm-ar   - needed by cc-rs for blake3's C code, shipped only
-        #               under /usr/lib/llvm-18/bin.
-        #
-        # Adding the directory to PATH covers the rest, so a future cc-rs or
-        # xwin tool that wants llvm-nm or llvm-rc does not fail the same way.
+        # GITHUB_PATH only affects later steps, so the directory is exported
+        # here too or the checks below would run against the old PATH.
         run: |
-          # GITHUB_PATH only affects later steps, not this one, so the
-          # directory has to be exported here as well or the checks below
-          # run against the old PATH and fail on tools that are present.
-          export PATH="/usr/lib/llvm-18/bin:$PATH"
-          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
-          if ! command -v clang-cl >/dev/null 2>&1; then
-            sudo ln -sf /usr/lib/llvm-18/bin/clang /usr/local/bin/clang-cl
-          fi
+          export PATH="/usr/lib/llvm-21/bin:$PATH"
+          echo "/usr/lib/llvm-21/bin" >> "$GITHUB_PATH"
           for tool in clang-cl lld-link llvm-ar llvm-nm llvm-rc; do
             if ! command -v "$tool" >/dev/null 2>&1; then
-              echo "::error::$tool is still not on PATH"
+              echo "::error::$tool is not on PATH"
               exit 1
             fi
             echo "ok: $tool -> $(command -v "$tool")"
@@ -142,41 +141,40 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install toolchain packages
+        # ubuntu-24.04 (noble) tops out at clang-18 in its own archive, and
+        # MSVC's STL refuses anything older than Clang 19:
+        #   yvals_core.h(908,1): error: static assertion failed:
+        #   error STL1000: Unexpected compiler version, expected Clang 19.0.0
+        #   or newer
+        # apt.llvm.org builds clang 21 for noble, so that is where the
+        # toolchain comes from. Version pinned rather than "latest" so a
+        # release tag rebuilds with the same compiler.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang-18 lld-18 llvm-18 curl ca-certificates
+          sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-21.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21
 
-      - name: Provide the LLVM tools on PATH
-        # Ubuntu installs the versioned LLVM tools only under
-        # /usr/lib/llvm-18/bin and puts nothing in /usr/bin, while the build
-        # asks for unsuffixed names. Three tools are affected:
+      - name: Put the LLVM tools on PATH
+        # llvm.org installs the tools under /usr/lib/llvm-21/bin and puts
+        # nothing in /usr/bin, while the build asks for unsuffixed names:
+        #   lld-link  - cc-rs and xwin need the linker
+        #   llvm-ar   - cc-rs needs it for blake3's C code
+        # Unlike Ubuntu's clang-18, llvm.org's clang-21 does ship a real
+        # clang-cl binary in that directory, so no symlink is needed.
         #
-        #   clang-cl  - no Ubuntu package provides it at all. clang picks its
-        #               driver mode from argv[0], so a symlink named clang-cl
-        #               is a real clang-cl: it reports
-        #               Target: x86_64-pc-windows-msvc and accepts CL-only
-        #               /Brepro, while the same binary named clang reports
-        #               x86_64-pc-linux-gnu. Debian and pikaOS add this
-        #               wrapper; Ubuntu does not.
-        #   lld-link  - shipped only as /usr/bin/lld-link-18.
-        #   llvm-ar   - needed by cc-rs for blake3's C code, shipped only
-        #               under /usr/lib/llvm-18/bin.
-        #
-        # Adding the directory to PATH covers the rest, so a future cc-rs or
-        # xwin tool that wants llvm-nm or llvm-rc does not fail the same way.
+        # GITHUB_PATH only affects later steps, so the directory is exported
+        # here too or the checks below would run against the old PATH.
         run: |
-          # GITHUB_PATH only affects later steps, not this one, so the
-          # directory has to be exported here as well or the checks below
-          # run against the old PATH and fail on tools that are present.
-          export PATH="/usr/lib/llvm-18/bin:$PATH"
-          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
-          if ! command -v clang-cl >/dev/null 2>&1; then
-            sudo ln -sf /usr/lib/llvm-18/bin/clang /usr/local/bin/clang-cl
-          fi
+          export PATH="/usr/lib/llvm-21/bin:$PATH"
+          echo "/usr/lib/llvm-21/bin" >> "$GITHUB_PATH"
           for tool in clang-cl lld-link llvm-ar llvm-nm llvm-rc; do
             if ! command -v "$tool" >/dev/null 2>&1; then
-              echo "::error::$tool is still not on PATH"
+              echo "::error::$tool is not on PATH"
               exit 1
             fi
             echo "ok: $tool -> $(command -v "$tool")"
