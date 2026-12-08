@@ -1143,7 +1143,7 @@ impl HostHeap {
     /// title released, `super::released`): under the lock every making holds, as [`HostHeap::unmake_shown`]
     /// does; how many, and how many of them were not counted made.
     ///
-    /// Nocx holds `made` for the whole sweep where larp-amd stripes it with `made_locks`: one mutex here,
+    /// Nocx holds `made` for the whole sweep where the upstream layer stripes it with `made_locks`: one mutex here,
     /// so the sweep and every making are mutually exclusive, which is the same guarantee.
     pub(crate) fn unmake_released(&self, gone: &std::collections::HashSet<usize>) -> [u32; 2] {
         use windows::core::Interface;

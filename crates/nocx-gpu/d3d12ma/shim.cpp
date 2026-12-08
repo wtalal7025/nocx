@@ -1,5 +1,5 @@
 // The layer's use of D3D12 Memory Allocator (D3D12MemAlloc.h, D3D12MemAlloc.cpp: AMD's, v3.3.0, as
-// released; LICENSE.txt, NOTICES.txt), as C functions for `jaxe_gpu::texheap`.
+// released; LICENSE.txt, NOTICES.txt), as C functions for `nocx_gpu::texheap`.
 //
 // A texture is placed in a piece of a heap of one of three pools of the allocator's: by what the heap
 // may hold (textures that are targets, and those that are not: as the lowest heap tier wants them),

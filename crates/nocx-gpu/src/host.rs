@@ -1892,7 +1892,7 @@ fn create() -> windows::core::Result<Host> {
         // (`crate::amdgen`), where the table knows it; else by what the driver lacks:
         // byte offset views (`D3D12_OPTIONS22.CreateByteOffsetViewsSupported`, see
         // `crate::byteviews`). An RX 9000 card with an old driver lacks them too
-        // (larp-amd #80), so the driver rule alone misread our RX 9070 XT as RX 6000.
+        // (the same report), so the driver rule alone misread our RX 9070 XT as RX 6000.
         let generation = ids.filter(|_| is_amd).and_then(|(_, device)| crate::amdgen::generation(device));
         let byte_offset_views = {
             let mut options = [0i32; 4];

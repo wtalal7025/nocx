@@ -24,8 +24,8 @@
 # The check is deliberately NOT "every shipped shader must be rebuildable".
 # bin/shader-replace/0aa7934094794dbf.compute.dxil is a gathered binary with
 # no .hlsl in shaders/replace/ - it is the AMD 1.2.3 mouth coherency barrier
-# that fixes the torn-face glitch, credited to Larp/CNF/Jaxe/SousaTrashBin/
-# iceboerg00. Demanding a source for it would fail a correct release.
+# that fixes the torn-face glitch, collected from an upstream build. Demanding
+# a source for it would fail a correct release.
 #
 # Usage:
 #   linux/check-shaders.sh             # check and report

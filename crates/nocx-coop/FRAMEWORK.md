@@ -47,7 +47,7 @@ hit, the driver being aimed at, or being pulled out.
 
 Reusing copies (`pool`: parked frozen, hidden, under the ground, then taken by the next
 entry of the model) and keeping the guest's own crowd as copies (`adopt`) are built but
-**off** (`JAXE_COOP_POOL`, `JAXE_COOP_ADOPT`). With the pool on, the guest crashed in the
+**off** (`NOCX_COOP_POOL`, `NOCX_COOP_ADOPT`). With the pool on, the guest crashed in the
 game's own code within 1 to 5 minutes, in 3 runs out of 3. With it off, it ran 6 minutes
 cleanly, twice. Making copies costs little: 390 were made in 6 minutes with none failed,
 at about 0.3 ms a tick for the whole crowd.

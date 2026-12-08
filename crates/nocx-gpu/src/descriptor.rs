@@ -316,7 +316,7 @@ static RELEASED: std::sync::Mutex<Vec<windows::Win32::Graphics::Direct3D12::ID3D
 /// title writes the slot again (`host::HostHeap::keep`), but at a frame reset (a respawn, an upscaler change in
 /// F10) the title makes its render targets anew in other slots and never writes the old ones again: they held a
 /// whole frame's targets of the old size (some 100, 0.4 to 0.9 GB on the card) for the rest of the run, and near
-/// the card's budget the driver moved hot resources to the PC's memory (2 to 8 fps until a restart; larp-amd
+/// the card's budget the driver moved hot resources to the PC's memory (2 to 8 fps until a restart; upstream
 /// issues 369, 389, 351). Such slots are made null, as they were before their view was made, a few seconds later
 /// on a thread of their own (`host::HostHeap::unmake_released`): a slot the title uses again is made again.
 pub(crate) fn released(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) {

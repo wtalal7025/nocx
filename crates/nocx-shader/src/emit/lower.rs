@@ -2106,9 +2106,9 @@ pub fn set_host_rdna2(on: bool) {
 /// changes no result where the rules hold.
 ///
 /// Nocx drops upstream's `HOST_RDNA2` requirement and applies this on every AMD host, as
-/// larp-amd 4.6 does. The fault above is not specific to RDNA 2: the same fault came on RDNA 3 in
+/// the current upstream release does. The fault above is not specific to RDNA 2: the same fault came on RDNA 3 in
 /// a fight with the police (mesh 06a8af4c912176a2, pixel d36148c34da53e8c; RX 7900 XTX and
-/// RX 7800 XT, larp-amd issue 247), gone with it on. Our own RX 9070 XT is RDNA 4, so gating on
+/// RX 7800 XT, upstream issue 247), gone with it on. Our own RX 9070 XT is RDNA 4, so gating on
 /// RDNA 2 left it on the faulting path. `NOCX_HEAP_FIRST_LANE=0` still turns it off for A/B checks.
 pub fn heap_first_lane() -> bool {
     match std::env::var("NOCX_HEAP_FIRST_LANE").ok().as_deref().map(str::trim) {

@@ -3,43 +3,45 @@
 All notable changes to nocx are recorded here. Numbers in this file were
 measured on real hardware unless the line says otherwise.
 
-## Unreleased — 2026-12-08
+## v0.0.4 — 2026-12-08
 
-Fixes for the two defects Tester #1 hit. Both were ours, both were silent, and
-both are now impossible to miss.
+The release that fixes what stopped the first tester. `nocx.exe` is rebuilt
+from this tree, so the layer is not byte-identical to v0.0.3.
+
+Users should download this build. Nothing in the fixes below requires anyone
+to build from source.
 
 ### Fixed
 
 - **The launcher could not find an install that follows our own README.**
-  `README.md` says `tar -xzf ... -C ~/nocx`, which produces
-  `~/nocx/nocx-v0.0.3/linux/run.sh`. `systeminfo.py` only ever checked
-  `~/nocx/linux/run.sh`, one directory level too high, so every candidate
+  `README.md` says `tar -xzf ...` then `cd nocx-v0.0.3`, which produces
+  `nocx-v0.0.3/linux/run.sh`. `systeminfo.py` only ever checked
+  `<dir>/linux/run.sh`, one directory level too high, so every candidate
   missed and `install.ok` was false — which is what greyed out Play. The
   Pre-Requirements page read all-green at the same time, because it reports
   only `prereqs.blocking()` while Play needs `install.ok and prereqs_ready`.
   That contradiction is exactly his screenshot.
 
-  Discovery now checks a candidate root itself and then its immediate
-  children, so both a source checkout and an unpacked release resolve. Only
-  one level is searched, deliberately: deeper guessing would accept an
-  unrelated folder that happens to contain a `linux` directory.
+  Discovery now checks the launcher's own folder first — the README extracts
+  to any directory, so no fixed candidate list can cover it — then one level
+  down, then `NOCX_HOME`, then the candidates. Only one level is searched,
+  deliberately: deeper guessing would accept an unrelated folder that happens
+  to contain a `linux` directory.
 
-  Verified by calling `find_install()` against a real
-  `<tmp>/nocx/nocx-v0.0.3/linux/run.sh` tree: it resolves with
-  `install.ok = True`.
+  Verified on the packaged v0.0.4 archive, unpacked to a temporary directory
+  and run with the README's own commands: `install.ok = True`,
+  `PLAY ENABLED = True`.
 
 - **`NOCX_HOME` was never expanded.** `linux.env` sets
   `NOCX_HOME="$HOME/.local/share/nocx"` literally, and `find_install()` used
   the raw string, so it resolved to a directory named `$HOME` that does not
   exist. `saved_game_exe()` already expanded it; `_env_home()` now applies the
-  same expansion. Verified: the path tried is now
-  `/home/zac/.local/share/nocx`, not `$HOME/.local/share/nocx`.
+  same expansion.
 
 - **The Pre-Requirements page no longer claims Play is enabled when it is
   not.** With every package present but the install missing, it now prints
   what is actually blocking instead of "All requirements are met. Play is
-  enabled." The page is given `install.missing` at construction and again
-  whenever the game folder is re-chosen.
+  enabled."
 
 - **`run.sh` handed users the stale dev shader set instead of the release
   payload.** It checked `target/shader-replace` first and fell back to
@@ -47,38 +49,53 @@ both are now impossible to miss.
   and `target/` holds whatever the last local build produced, so the release
   payload was silently ignored: his log showed `usable=86` from `target/`
   while `bin/` ships 87. The release tarball has no `target/` at all, so the
-  shipped package was correct and only the selection logic was wrong.
+  shipped package was already correct and only the selection logic was wrong.
 
   `bin/shader-replace` now wins whenever it exists, because that is what the
   tarball is built from and what the published `SHA256SUMS` cover. When both
   directories are present the run logs which was chosen and how many shaders
-  each holds, so this can never be silent again. `NOCX_SHADER_REPLACE` from
-  `linux.env` still overrides both, unchanged.
+  each holds. `NOCX_SHADER_REPLACE` from `linux.env` still overrides both.
 
   Verified by running the block verbatim against four layouts: both present
   selects `bin/` with 87 and warns that 86 is shadowed; release-only selects
-  `bin/`; dev-only falls back to `target/`; an explicit override wins over
-  both.
+  `bin/`; dev-only falls back to `target/`; an explicit override wins.
 
 ### Added
 
-- **`linux/check-shaders.sh`, and a CI step that runs it.** The two shader
+- **`linux/package.sh`.** v0.0.1 to v0.0.3 were packed by hand and nothing
+  recorded how, so the layout could not be reproduced or checked. The script
+  is the layout, and it refuses to pack a binary older than its source or a
+  shader payload that disagrees with the build. It also refuses to stage
+  `target/` or `crates/`, which is what made `run.sh` pick a stale set.
+
+  The version must be named explicitly: the workspace version in `Cargo.toml`
+  still reads `0.0.1` while v0.0.3 shipped, so it is not a usable default.
+
+  The unpacked directory is `nocx-v<version>` and the archive file keeps the
+  `-linux-x86_64` suffix, because the README tells users to
+  `cd nocx-v<version>`. An earlier draft named the directory after the archive
+  and would have broken every one of those instructions.
+
+- **`linux/check-shaders.sh`, and a CI step that runs it.** The shader
   directories could drift apart with nothing noticing, which is how this
-  defect survived. The check fails when `target/shader-replace` holds a
-  shader the payload lacks, when the payload holds a file with no source and
-  no allowlist entry, or when a file present in both differs in content.
+  defect survived. It fails when a `.hlsl` source has no compiled output or
+  the reverse, when `target/` holds a shader the payload lacks, when the
+  payload holds a file with no source and no allowlist entry, or when a file
+  present in both differs in content.
 
   It deliberately does not require every shipped shader to be rebuildable.
   `bin/shader-replace/0aa7934094794dbf.compute.dxil` is a gathered binary
   with no `.hlsl` in `shaders/replace/` — the AMD 1.2.3 mouth coherency
-  barrier that fixes the torn-face glitch, credited to
-  Larp/CNF/Jaxe/SousaTrashBin/iceboerg00. It is listed in `GATHERED` with
-  that provenance; demanding a source for it would fail a correct release.
+  barrier that fixes the torn-face glitch — so it is allowlisted with that
+  provenance.
 
-  Verified against the real tree (87 payload, 86 build, exit 0) and against
-  a sandbox copy for each failure class: a shader missing from the payload,
-  an unknown extra in the payload, and a same-name file with different bytes
-  all exit 1; a restored tree and a tarball layout with no `target/` exit 0.
+  It compares only the directories that exist: `bin/` is gitignored and never
+  reaches a clean checkout, so a first version that required it failed CI
+  every time.
+
+  Verified against the real tree (exit 0), a CI-like tree with no `bin/`
+  (exit 0), a tarball layout with no `target/` (exit 0), and five divergence
+  classes (each exit 1).
 
 - **`~/.local/share/nocx/launcher.log`.** The launcher wrote no log at all, so
   the only record of why Play was disabled was the bottom-left status label —
@@ -86,15 +103,25 @@ both are now impossible to miss.
   every path discovery tried and which won, each `install.missing` entry
   verbatim, every requirement check with its verdict, and the final
   `install.ok` / `prereqs_ready` values with the gate decision and the reason
-  it was blocked. It also rotates at 512 KiB.
+  it was blocked.
 
   Nothing in `diag.py` raises: a launcher that cannot write its log still
   starts the game, and says so once on stderr.
 
-  Verified on a working install (`PLAY ENABLED = True`) and a deliberately
-  broken one (`PLAY ENABLED = False`, `blocked by: the install was not found
-  or is incomplete`), and by running the real `prereqs.run_all()` through it:
-  all 6 checks recorded.
+### Changed
+
+- **Source comments no longer name the upstream projects.** The tree is
+  `nocx` throughout; the old names in comments pointed at crates and paths
+  that no longer exist (`crates/jaxe-gpu` is `crates/nocx-gpu`), so they were
+  broken references as well as noise. `grep -rniE '\bjaxe\b|\blarp\b' crates/ apps/`
+  now returns zero, which is the rule `CONTRIBUTING.md` already set.
+
+  The credits line in `README.md` stays, and every third-party copyright
+  notice (AMD, Valve, NVIDIA) is untouched. The project is GPL-3.0, which
+  requires keeping both.
+
+- **`.gitignore` covers `.temp/`.** Scratch probes were showing as untracked
+  on every `git status`.
 
 ## v0.0.3 — 2026-12-08
 

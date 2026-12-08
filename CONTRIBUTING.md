@@ -92,5 +92,6 @@ the piece you are touching into its own module rather than growing it.
 ## Naming
 
 The tree is `nocx` throughout — `nocx-` crate prefix, `NOCX_` environment
-variables, `nocx.exe`. Upstream jaxe names were renamed during the merge;
-`grep -rniE '\bjaxe\b' crates/ apps/` returns zero and should stay that way.
+variables, `nocx.exe`. The upstream names were renamed during the merge;
+`grep -rniE '\bjaxe\b|\blarp\b' crates/ apps/` returns zero and should stay
+that way.

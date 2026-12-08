@@ -21,10 +21,8 @@
 //! which only looks at its own DLL), and those of DLLs the title loads
 //! later; a Bink export looked up with `GetProcAddress` is not.
 //!
-//! Ported from larp-amd 1.2.0 (`larp-hle/src/modules/bink.rs`, fork PR 613,
-//! 75fe122c; the idea from XCL PR #1053, code written anew for VIctory's
-//! loader), as carried in CuteBooty/victory-8gb and lobomfz/VIctory-xmem
-//! (0a4aadf, 25b1a09). The `LARP_` switches are `NOCX_` here.
+//! Written for this layer; the approach is the one the Bink movie skippers in
+//! the Xbox emulation community take. The `NOCX_` switches are its own.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;

@@ -4,7 +4,7 @@
 //! driver property alone: an AMD card whose driver offers no byte offset views
 //! (`D3D12_OPTIONS22`) was taken for an RX 6000 card. An RX 9070 XT with the March 2026 driver
 //! (Adrenalin 26.3.1, 32.0.23033.1002) offers none either, so it got the RX 6000 workarounds
-//! (larp-amd #80). The card's device id says the generation whatever the driver: the id ranges
+//! (reported upstream as issue 80). The card's device id says the generation whatever the driver: the id ranges
 //! below are AMD's discrete Navi chips. An id outside them (an integrated GPU, a card this table
 //! does not know) keeps the driver rule.
 
@@ -66,7 +66,7 @@ pub(crate) fn rdna2_workarounds(generation: Option<AmdGen>, byte_offset_views: b
 
 /// Whether the driver is older than those nocx is tested with: an RX 7000 or RX 9000 card
 /// whose driver offers no byte offset views (every driver of 2026-11 offers them on these cards;
-/// the 26.3.1 of larp-amd #80 does not).
+/// the 26.3.1 of that report does not).
 pub(crate) fn driver_too_old(generation: Option<AmdGen>, byte_offset_views: bool) -> bool {
     matches!(generation, Some(AmdGen::Rdna3 | AmdGen::Rdna4)) && !byte_offset_views
 }

@@ -51,12 +51,12 @@ applied on top. The launcher is the window you set it up from.
 
 ## Install
 
-Download `nocx-v0.0.3-linux-x86_64.tar.gz` and `SHA256SUMS` from the button at
+Download `nocx-v0.0.4-linux-x86_64.tar.gz` and `SHA256SUMS` from the button at
 the top, put both in the same folder, then:
 
 ```sh
-tar -xzf nocx-v0.0.3-linux-x86_64.tar.gz
-cd nocx-v0.0.3
+tar -xzf nocx-v0.0.4-linux-x86_64.tar.gz
+cd nocx-v0.0.4
 ./launcher/nocx-launcher
 ```
 
@@ -154,6 +154,20 @@ Needs Rust 1.98.1 with the `x86_64-pc-windows-msvc` target and cargo-xwin.
 
 `bin/` holds the XeSS, FSR and shader payloads. It is in the release archive
 only, not in git, and the build does not create it.
+
+To build the archive users download:
+
+```sh
+bash linux/build.sh
+cp target/x86_64-pc-windows-msvc/release/nocx.exe bin/nocx.exe
+bash linux/package.sh --version 0.0.4
+```
+
+That writes `dist/nocx-v0.0.4-linux-x86_64.tar.gz` and `dist/SHA256SUMS`. It
+refuses to pack a binary older than its source or a shader payload that
+disagrees with the build.
+
+You do not need any of this to play. Download the release above.
 
 ## Credits
 

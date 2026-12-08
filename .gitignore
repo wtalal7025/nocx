@@ -13,3 +13,7 @@
 
 # Scratch probes and one-off diagnostics. Nothing here belongs in history.
 /.temp/
+
+# Release archives are uploaded to GitHub Releases, never committed: a 134 MB
+# tarball in history cannot be removed without rewriting it.
+/dist/
