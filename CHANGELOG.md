@@ -3,6 +3,42 @@
 All notable changes to nocx are recorded here. Numbers in this file were
 measured on real hardware unless the line says otherwise.
 
+## v0.0.3 — 2026-12-08
+
+Launcher only. `nocx.exe` is byte-identical to v0.0.2
+(`91d1e9f219e3f6b757c2f3caa10b3ea087dcca058a09bd9cad76e9888bea74f8`), so
+nothing about the game layer changed and there is no reason to redownload the
+payloads for the layer itself.
+
+### Fixed
+
+- **The idle text in the launcher's Output box was scrambled.** Before
+  anything had run, the hint was written into the terminal widget, which
+  places text on its own grid. In a real window its row width and its drawn
+  width disagreed, so lines came out split mid-word and starting at different
+  columns. Measured in a screenshot at 8.75 px per column, one line began at
+  column 21 and its tail reappeared at column 0 on a lower row, which is why
+  it read as `this machi` / `ne needs.`.
+
+  The hint is static text and never needed a terminal. It is now a wrapping
+  label over the terminal, hidden as soon as any real output is written. The
+  check results and the command output still go to the terminal, and those
+  lines are shortened to the live column count so they are never clipped.
+  Measured at 900x1000 and 640x900: longest line 61 and 56 of 61 and 56
+  columns, none clipped.
+
+- **Two layout faults in that same box, found while measuring the fix.** The
+  blank lines between the hint's paragraphs made it 462 px tall inside a
+  260 px box, so its lower half was cut off; and the overlay stretched the
+  label to 409 px because it was vertically set to fill. The hint is now
+  three lines and top-aligned, and measures 54 px.
+
+### Changed
+
+- **`.gitignore` covers Python bytecode caches.** Running the launcher wrote
+  `__pycache__/` beside its sources, which showed as an untracked directory
+  on every `git status`. Nothing under it had ever been committed.
+
 ## v0.0.2 — 2026-12-08
 
 Replaces v0.0.1, which shipped a binary built hours before the key cap code was

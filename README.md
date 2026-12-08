@@ -16,7 +16,7 @@ Everything below is one terminal. Copy a line, paste it, press Enter.
 Go to the [releases page](https://github.com/wtalal7025/nocx/releases) and
 download two files from the newest release:
 
-- `nocx-v0.0.2-linux-x86_64.tar.gz` — the layer, the launcher, and the XeSS /
+- `nocx-v0.0.3-linux-x86_64.tar.gz` — the layer, the launcher, and the XeSS /
   FSR / shader payloads
 - `SHA256SUMS` — the checksum, so you can prove the download is not corrupted
 
@@ -33,7 +33,7 @@ sha256sum -c SHA256SUMS
 You want to see:
 
 ```
-nocx-v0.0.2-linux-x86_64.tar.gz: OK
+nocx-v0.0.3-linux-x86_64.tar.gz: OK
 ```
 
 `OK` means the file is exactly what was published. Anything else — `FAILED`, a
@@ -43,10 +43,10 @@ mismatch, or no output at all — means do not use the file: download it again.
 
 ```bash
 mkdir -p ~/nocx
-tar -xzf nocx-v0.0.2-linux-x86_64.tar.gz -C ~/nocx
+tar -xzf nocx-v0.0.3-linux-x86_64.tar.gz -C ~/nocx
 ```
 
-That creates `~/nocx/nocx-v0.0.2/`. You can delete the `.tar.gz` afterwards;
+That creates `~/nocx/nocx-v0.0.3/`. You can delete the `.tar.gz` afterwards;
 the unpacked folder is what you use.
 
 ### 4. Install the launcher
@@ -55,7 +55,7 @@ The launcher is the window you will actually use. It is a Python script with a
 package beside it, so both have to be installed together:
 
 ```bash
-cd ~/nocx/nocx-v0.0.2/launcher
+cd ~/nocx/nocx-v0.0.3/launcher
 mkdir -p ~/.local/lib/nocx-launcher ~/.local/bin
 install -Dm755 nocx-launcher  ~/.local/lib/nocx-launcher/nocx-launcher
 cp -r nocx_launcher           ~/.local/lib/nocx-launcher/
@@ -121,7 +121,7 @@ nocx-launcher
 ### If you would rather skip the launcher
 
 ```bash
-cd ~/nocx/nocx-v0.0.2
+cd ~/nocx/nocx-v0.0.3
 bash linux/setup.sh                                              # once
 bash linux/run.sh --no-tail "/path/to/your/game/game_scarlett_master.exe"
 ```
