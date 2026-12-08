@@ -17,9 +17,50 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Vte", "3.91")
 
-from gi.repository import Adw, GLib, Gtk, Pango, Vte  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango, Vte  # noqa: E402
 
 from . import prereqs  # noqa: E402
+
+# The terminal sits in a plain card, so without this the first column of
+# output touches the card's edge and the last column hides under the
+# scrollbar. Padding and a matching dark background are the whole fix.
+TERMINAL_CSS = b"""
+.nocx-prereq-terminal {
+    padding: 10px 12px;
+    background-color: #1e1e1e;
+    color: #e6e6e6;
+}
+"""
+
+# The longest a check line may be before it is shortened. The terminal's text
+# never re-wraps, so a line wider than the widget is clipped instead of
+# broken. The real width depends on the window, so this is only the fallback
+# used before the terminal has been allocated; `width` below reads the live
+# column count once there is one.
+LINE_WIDTH = 76
+
+# The indentation a detail line carries before its text, so the shortened
+# text has to leave room for it.
+INDENT = 10
+
+
+def shorten(text: str, width: int = LINE_WIDTH) -> str:
+    """Cut the middle out of a long path so both ends stay readable.
+
+    `/home/zac/.steam/steam/steamapps/common/Proton - Experimental/proton`
+    becomes `/home/zac/.steam/…/Proton - Experimental/proton`.
+
+    An ellipsis costs one column, so `width` counts it.
+    """
+    if len(text) <= width:
+        return text
+    if width <= 1:
+        return "…"
+    keep = width - 1
+    head = keep // 2
+    tail = keep - head
+    return f"{text[:head]}…{text[-tail:]}"
+
 
 # What the terminal shows before anything runs, so the page never looks dead.
 # Each line is kept short on purpose: the terminal does not re-wrap text, and
@@ -58,8 +99,26 @@ class PrereqPage:
         self.summary: Gtk.Label | None = None
         self.armed = False
         self.running = False
+        self._install_css()
 
     # --- build -------------------------------------------------------------
+
+    @staticmethod
+    def _install_css() -> None:
+        """Load the terminal's padding/colour once per display.
+
+        Adding the same provider on every page build would stack duplicate
+        rules, so a display that has already been styled is left alone.
+        """
+        display = Gdk.Display.get_default()
+        if display is None:
+            return
+        if getattr(PrereqPage, "_css_display", None) is display:
+            return
+        provider = Gtk.CssProvider()
+        provider.load_from_data(TERMINAL_CSS)
+        Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        PrereqPage._css_display = display
 
     def build(self) -> Gtk.Widget:
         page = Adw.PreferencesPage()
@@ -149,13 +208,22 @@ class PrereqPage:
         self.terminal.set_cursor_blink_mode(Vte.CursorBlinkMode.OFF)
         self.terminal.set_hexpand(True)
         self.terminal.set_vexpand(True)
-        self.terminal.set_size_request(-1, 260)
+        # Re-wrapping stays ON. Turning it off looks tidier while the window
+        # keeps one size, but every line then keeps the wrap point it was fed
+        # at, so a resize leaves a mix of differently broken lines. With it
+        # on, all of the output reflows to the current width together.
+        # The dark background comes from the CSS class; the padding is left to
+        # the stylesheet too, so the two do not stack into double spacing.
+        self.terminal.add_css_class("nocx-prereq-terminal")
         self.write(TERMINAL_HINT)
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_child(self.terminal)
-        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        # No horizontal scrollbar: nothing can exceed the width now, and a
+        # permanent bar on the right is what made the output look uneven.
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.set_size_request(-1, 260)
+        scroller.set_propagate_natural_height(True)
         scroller.add_css_class("card")
         terminal_group.add(scroller)
 
@@ -163,6 +231,20 @@ class PrereqPage:
         return page
 
     # --- terminal ----------------------------------------------------------
+
+    def width(self) -> int:
+        """How many columns a detail line may use.
+
+        Read from the terminal once it has been allocated, minus the indent
+        the line is written with, so a path is shortened to fit the window
+        instead of being clipped by it.
+        """
+        if self.terminal is None:
+            return LINE_WIDTH - INDENT
+        columns = self.terminal.get_column_count()
+        if columns <= INDENT + 8:
+            return LINE_WIDTH - INDENT
+        return columns - INDENT
 
     def write(self, text: str) -> None:
         if self.terminal is None:
@@ -276,13 +358,19 @@ class PrereqPage:
             self.install_button.set_label("Install packages")
         self.write("\n--- checking this machine ---\n")
         self.refresh()
+        width = self.width()
         for check in self.checks:
             mark = "ok  " if check.passed else "MISS"
-            self.write(f"  [{mark}] {check.title}: {check.why}\n")
+            # The header is `  [ok  ] ` plus the title, which on a narrow
+            # window can leave no room for the reason. The title is what
+            # identifies the row, so the reason gives way first.
+            head = f"  [{mark}] {check.title}: "
+            room = max(width + INDENT - len(head), 8)
+            self.write(f"{head}{shorten(check.why, room)}\n")
             if check.detail:
-                self.write(f"          {check.detail}\n")
+                self.write(f"          {shorten(check.detail, width)}\n")
             if not check.passed and check.manual:
-                self.write(f"          to do by hand: {check.manual}\n")
+                self.write(f"          to do by hand: {shorten(check.manual, width)}\n")
         blocking = prereqs.blocking(self.checks)
         if blocking:
             self.write(f"\n{len(blocking)} requirement(s) still missing.\n")
