@@ -56,6 +56,10 @@ jobs:
         # Adding the directory to PATH covers the rest, so a future cc-rs or
         # xwin tool that wants llvm-nm or llvm-rc does not fail the same way.
         run: |
+          # GITHUB_PATH only affects later steps, not this one, so the
+          # directory has to be exported here as well or the checks below
+          # run against the old PATH and fail on tools that are present.
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
           echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
           if ! command -v clang-cl >/dev/null 2>&1; then
             sudo ln -sf /usr/lib/llvm-18/bin/clang /usr/local/bin/clang-cl
@@ -162,6 +166,10 @@ jobs:
         # Adding the directory to PATH covers the rest, so a future cc-rs or
         # xwin tool that wants llvm-nm or llvm-rc does not fail the same way.
         run: |
+          # GITHUB_PATH only affects later steps, not this one, so the
+          # directory has to be exported here as well or the checks below
+          # run against the old PATH and fail on tools that are present.
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
           echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
           if ! command -v clang-cl >/dev/null 2>&1; then
             sudo ln -sf /usr/lib/llvm-18/bin/clang /usr/local/bin/clang-cl
