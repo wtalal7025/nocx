@@ -5,3 +5,8 @@
 # and the compiled shader-replacement set. They are ~187 MB and are shipped in
 # the release archive, not in git history.
 /bin
+
+# Python bytecode caches, written whenever the launcher runs.
+/__pycache__/
+**/__pycache__/
+*.py[cod]
