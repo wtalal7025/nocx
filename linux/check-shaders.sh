@@ -1,26 +1,38 @@
 #!/usr/bin/env bash
-# Refuse to ship when the release shader payload can differ from the build.
+# Keep the shader sets from drifting apart.
 #
 # Why this exists: linux/run.sh used to prefer target/shader-replace over
 # bin/shader-replace. A checkout with both silently ran the stale build set,
 # and Tester #1 ran 86 shaders when the release ships 87. Nothing caught it
-# because nothing compared the two directories. run.sh now prefers bin/, and
-# this check proves the two agree so they cannot drift apart again.
+# because nothing compared the directories. run.sh now prefers bin/, and this
+# check proves the sets agree so they cannot drift apart again.
+#
+# Three relationships are checked, and only the ones whose directories are
+# present:
+#
+#   sources  <-> build    every .hlsl in shaders/replace/ has a compiled
+#                         .dxil in target/, and vice versa. Catches a stale
+#                         or partial build. This is the part CI can see,
+#                         because bin/ is gitignored and never reaches a
+#                         clean checkout.
+#   build    <-> payload  bin/ must not lack anything the build makes, must
+#                         not add anything unexplained, and must hold the same
+#                         bytes for the names they share.
+#   gathered               a payload file with no source is allowed only when
+#                         it is listed in GATHERED.
 #
 # The check is deliberately NOT "every shipped shader must be rebuildable".
 # bin/shader-replace/0aa7934094794dbf.compute.dxil is a gathered binary with
 # no .hlsl in shaders/replace/ - it is the AMD 1.2.3 mouth coherency barrier
 # that fixes the torn-face glitch, credited to Larp/CNF/Jaxe/SousaTrashBin/
-# iceboerg00. Demanding a source for it would fail a correct release. Files
-# like that are listed in GATHERED below and are allowed to exist only in the
-# payload.
+# iceboerg00. Demanding a source for it would fail a correct release.
 #
 # Usage:
 #   linux/check-shaders.sh             # check and report
 #   linux/check-shaders.sh --quiet     # only report problems
 #
-# Exit status: 0 when the payload and the build output agree, 1 when they
-# disagree, 2 when a directory is missing or unreadable.
+# Exit status: 0 when everything that can be compared agrees, 1 when something
+# disagrees, 2 when there is nothing to compare at all.
 
 set -euo pipefail
 
@@ -41,13 +53,14 @@ while [[ $# -gt 0 ]]; do
       cat <<'EOF'
 Usage: linux/check-shaders.sh [--quiet]
 
-Fails when bin/shader-replace and target/shader-replace disagree.
+Fails when the shader sources, the build output and the release payload
+disagree. Only the comparisons whose directories exist are run.
 
 Options:
-  --quiet   Print nothing when the two sets agree
+  --quiet     Print nothing when everything agrees
   -h, --help  Show this help message
 
-Exit status: 0 agree, 1 disagree, 2 a directory is missing.
+Exit status: 0 agree, 1 disagree, 2 nothing to compare.
 EOF
       exit 0
       ;;
@@ -60,6 +73,7 @@ done
 
 say() { [[ "$QUIET" -eq 1 ]] || printf '%s\n' "$*"; }
 
+SOURCES="$REPO_ROOT/shaders/replace"
 PAYLOAD="$REPO_ROOT/bin/shader-replace"
 BUILD="$REPO_ROOT/target/shader-replace"
 
@@ -70,112 +84,156 @@ GATHERED=(
   0aa7934094794dbf.compute.dxil
 )
 
-if [[ ! -d "$PAYLOAD" ]]; then
-  printf 'error: release payload %s does not exist\n' "$PAYLOAD" >&2
-  exit 2
-fi
+FAILED=0
+COMPARED=0
 
-# A tarball has no target/ tree at all: there is nothing to diverge from, so
-# the payload alone is the answer.
-if [[ ! -d "$BUILD" ]]; then
-  say "build output absent - nothing to compare against."
-  say "OK: payload is the only shader set present."
-  exit 0
-fi
-
-list() { find "$1" -maxdepth 1 -name '*.dxil' -printf '%f\n' | sort; }
-
-mapfile -t PAYLOAD_FILES < <(list "$PAYLOAD")
-mapfile -t BUILD_FILES < <(list "$BUILD")
-
-if [[ "${#PAYLOAD_FILES[@]}" -eq 0 ]]; then
-  printf 'error: %s contains no .dxil files\n' "$PAYLOAD" >&2
-  exit 2
-fi
-
-is_gathered() {
-  local name="$1" g
-  for g in "${GATHERED[@]}"; do
-    [[ "$name" == "$g" ]] && return 0
-  done
-  return 1
+# Names without an extension, so a .hlsl source and its .dxil compare equal.
+source_names() {
+  find "$SOURCES" -maxdepth 1 -name '*.hlsl' -printf '%f\n' 2>/dev/null \
+    | sed 's/\.hlsl$//' | sort
+}
+dxil_names() {
+  find "$1" -maxdepth 1 -name '*.dxil' -printf '%f\n' 2>/dev/null | sort
 }
 
-FAILED=0
+# --- sources <-> build -----------------------------------------------------
+if [[ -d "$SOURCES" && -d "$BUILD" ]]; then
+  COMPARED=1
+  mapfile -t SRC < <(source_names)
+  mapfile -t BLD < <(dxil_names "$BUILD" | sed 's/\.dxil$//')
 
-# 1) The payload must not be missing anything the build produces. A shader
-#    that exists in target/ but not in bin/ means run.sh's fallback would
-#    silently hand users a different set.
-missing_from_payload=()
-for f in "${BUILD_FILES[@]}"; do
-  [[ -n "$f" ]] || continue
-  if ! printf '%s\n' "${PAYLOAD_FILES[@]}" | grep -qxF "$f"; then
-    missing_from_payload+=("$f")
+  if [[ "${#SRC[@]}" -eq 0 ]]; then
+    printf 'error: %s contains no .hlsl files\n' "$SOURCES" >&2
+    exit 2
   fi
-done
 
-if [[ "${#missing_from_payload[@]}" -gt 0 ]]; then
-  FAILED=1
-  printf 'error: %d shader(s) are in target/shader-replace but NOT in the release payload:\n' \
-    "${#missing_from_payload[@]}" >&2
-  for f in "${missing_from_payload[@]}"; do
-    printf '  %s\n' "$f" >&2
+  unbuilt=()
+  for s in "${SRC[@]}"; do
+    [[ -n "$s" ]] || continue
+    printf '%s\n' "${BLD[@]}" | grep -qxF "$s" || unbuilt+=("$s.hlsl")
   done
-  printf 'The payload is missing files the build makes. Re-stage bin/shader-replace.\n' >&2
+  if [[ "${#unbuilt[@]}" -gt 0 ]]; then
+    FAILED=1
+    printf 'error: %d shader source(s) have no compiled output in target/shader-replace:\n' \
+      "${#unbuilt[@]}" >&2
+    for f in "${unbuilt[@]}"; do printf '  %s\n' "$f" >&2; done
+    printf 'The build is stale or partial. Rebuild with linux/build.sh.\n' >&2
+  fi
+
+  orphan=()
+  for b in "${BLD[@]}"; do
+    [[ -n "$b" ]] || continue
+    printf '%s\n' "${SRC[@]}" | grep -qxF "$b" || orphan+=("$b.dxil")
+  done
+  if [[ "${#orphan[@]}" -gt 0 ]]; then
+    FAILED=1
+    printf 'error: %d compiled shader(s) in target/shader-replace have no source:\n' \
+      "${#orphan[@]}" >&2
+    for f in "${orphan[@]}"; do printf '  %s\n' "$f" >&2; done
+    printf 'target/ holds output from sources that no longer exist. Rebuild.\n' >&2
+  fi
+
+  say "sources: ${#SRC[@]} .hlsl in shaders/replace"
+  say "build:   ${#BLD[@]} .dxil in target/shader-replace"
+  [[ "$FAILED" -eq 0 ]] && say "  sources and build output agree"
 fi
 
-# 2) The payload may hold extra files only when they are known gathered
-#    binaries. An unknown extra is how a stale or wrong file gets shipped.
-unknown_extra=()
-for f in "${PAYLOAD_FILES[@]}"; do
-  [[ -n "$f" ]] || continue
-  if ! printf '%s\n' "${BUILD_FILES[@]}" | grep -qxF "$f"; then
-    is_gathered "$f" || unknown_extra+=("$f")
+# --- build <-> payload -----------------------------------------------------
+# Only when both exist. A clean checkout has no bin/ (it is gitignored), and a
+# release tarball has no target/, so neither alone can be compared.
+if [[ -d "$PAYLOAD" && -d "$BUILD" ]]; then
+  COMPARED=1
+  mapfile -t PAYLOAD_FILES < <(dxil_names "$PAYLOAD")
+  mapfile -t BUILD_FILES < <(dxil_names "$BUILD")
+
+  if [[ "${#PAYLOAD_FILES[@]}" -eq 0 ]]; then
+    printf 'error: %s contains no .dxil files\n' "$PAYLOAD" >&2
+    exit 2
   fi
-done
 
-if [[ "${#unknown_extra[@]}" -gt 0 ]]; then
-  FAILED=1
-  printf 'error: %d shader(s) are in the release payload with no source and no allowlist entry:\n' \
-    "${#unknown_extra[@]}" >&2
-  for f in "${unknown_extra[@]}"; do
-    printf '  %s\n' "$f" >&2
+  is_gathered() {
+    local name="$1" g
+    for g in "${GATHERED[@]}"; do
+      [[ "$name" == "$g" ]] && return 0
+    done
+    return 1
+  }
+
+  # The payload must not be missing anything the build produces: run.sh's
+  # fallback would otherwise silently hand users a different set.
+  missing_from_payload=()
+  for f in "${BUILD_FILES[@]}"; do
+    [[ -n "$f" ]] || continue
+    printf '%s\n' "${PAYLOAD_FILES[@]}" | grep -qxF "$f" || missing_from_payload+=("$f")
   done
-  printf 'If one of these is a deliberately gathered binary, add it to GATHERED\n' >&2
-  printf 'in %s with a comment saying where it came from.\n' "$0" >&2
-fi
+  if [[ "${#missing_from_payload[@]}" -gt 0 ]]; then
+    FAILED=1
+    printf 'error: %d shader(s) are in target/shader-replace but NOT in the release payload:\n' \
+      "${#missing_from_payload[@]}" >&2
+    for f in "${missing_from_payload[@]}"; do printf '  %s\n' "$f" >&2; done
+    printf 'Re-stage bin/shader-replace from the build output.\n' >&2
+  fi
 
-# 3) A file present in both must be the same bytes. A name match with
-#    different content is the worst case: nothing looks wrong and the game
-#    runs the wrong shader.
-changed=()
-for f in "${PAYLOAD_FILES[@]}"; do
-  [[ -n "$f" ]] || continue
-  if [[ -f "$BUILD/$f" ]]; then
-    if ! cmp -s "$PAYLOAD/$f" "$BUILD/$f"; then
+  # An extra file in the payload is how a stale or wrong shader ships.
+  unknown_extra=()
+  for f in "${PAYLOAD_FILES[@]}"; do
+    [[ -n "$f" ]] || continue
+    if ! printf '%s\n' "${BUILD_FILES[@]}" | grep -qxF "$f"; then
+      is_gathered "$f" || unknown_extra+=("$f")
+    fi
+  done
+  if [[ "${#unknown_extra[@]}" -gt 0 ]]; then
+    FAILED=1
+    printf 'error: %d shader(s) are in the release payload with no source and no allowlist entry:\n' \
+      "${#unknown_extra[@]}" >&2
+    for f in "${unknown_extra[@]}"; do printf '  %s\n' "$f" >&2; done
+    printf 'If one is a deliberately gathered binary, add it to GATHERED in\n' >&2
+    printf '%s with a comment saying where it came from.\n' "$0" >&2
+  fi
+
+  # A name match with different bytes is the worst case: nothing looks wrong
+  # and the game runs the wrong shader.
+  changed=()
+  for f in "${PAYLOAD_FILES[@]}"; do
+    [[ -n "$f" ]] || continue
+    if [[ -f "$BUILD/$f" ]] && ! cmp -s "$PAYLOAD/$f" "$BUILD/$f"; then
       changed+=("$f")
     fi
-  fi
-done
-
-if [[ "${#changed[@]}" -gt 0 ]]; then
-  FAILED=1
-  printf 'error: %d shader(s) differ in content between the payload and the build:\n' \
-    "${#changed[@]}" >&2
-  for f in "${changed[@]}"; do
-    printf '  %s\n' "$f" >&2
   done
+  if [[ "${#changed[@]}" -gt 0 ]]; then
+    FAILED=1
+    printf 'error: %d shader(s) differ in content between the payload and the build:\n' \
+      "${#changed[@]}" >&2
+    for f in "${changed[@]}"; do printf '  %s\n' "$f" >&2; done
+  fi
+
+  say "payload: ${#PAYLOAD_FILES[@]} .dxil in bin/shader-replace"
+  say "allowlisted gathered binaries: ${GATHERED[*]}"
+  [[ "$FAILED" -eq 0 ]] && say "  build output and release payload agree"
+elif [[ -d "$PAYLOAD" ]]; then
+  # A release tarball: bin/ is the whole payload and there is no build output
+  # to compare it against, so there is nothing that could have drifted.
+  COMPARED=1
+  count=$(dxil_names "$PAYLOAD" | wc -l)
+  if [[ "$count" -eq 0 ]]; then
+    printf 'error: %s contains no .dxil files\n' "$PAYLOAD" >&2
+    exit 2
+  fi
+  say "payload: $count .dxil in bin/shader-replace"
+  say "  no build output present - nothing to compare it against"
 fi
 
-say "payload: ${#PAYLOAD_FILES[@]} shaders in bin/shader-replace"
-say "build:   ${#BUILD_FILES[@]} shaders in target/shader-replace"
-say "allowlisted gathered binaries: ${GATHERED[*]}"
+if [[ "$COMPARED" -eq 0 ]]; then
+  printf 'error: nothing to compare - neither %s nor %s exists.\n' "$PAYLOAD" "$BUILD" >&2
+  printf 'Build first with linux/build.sh, or run this inside a release package.\n' >&2
+  exit 2
+fi
 
 if [[ "$FAILED" -eq 0 ]]; then
-  say "OK: the release payload and the build output agree."
+  say "OK: every shader set that could be compared agrees."
   exit 0
 fi
 
-printf '\nThese two sets must not differ: run.sh prefers bin/ when both exist,\n' >&2
+printf '\nThese sets must not differ: run.sh prefers bin/ when both exist,\n' >&2
 printf 'so a divergence ships a shader set nobody tested.\n' >&2
 exit 1
