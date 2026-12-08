@@ -198,6 +198,13 @@ class Launcher(Adw.Application):
         group.add(overlay)
         self.rows["overlay"] = overlay
 
+        intro = Adw.SwitchRow()
+        intro.set_title("Skip the intro movie")
+        intro.set_subtitle("Go straight to the menu. The other movies still play.")
+        intro.set_active(self.env.get("NOCX_SKIP_INTRO") == "1")
+        group.add(intro)
+        self.rows["intro"] = intro
+
         page.add(self.advanced_group())
         self.update_tier_note()
         return page
@@ -613,6 +620,7 @@ class Launcher(Adw.Application):
             "NOCX_PERF_OVERLAY": "1" if self._switch("overlay") else None,
             "FSR4_UPGRADE": "1" if self._switch("fsr4") else None,
             "NOCX_XMA_PRIORITY": "1" if self._switch("audio") else None,
+            "NOCX_SKIP_INTRO": "1" if self._switch("intro") else None,
         }
         # `default` means "leave the title's own value": unset, not the word.
         for key in ("NOCX_RESOLUTION", "NOCX_FRAME_RATE"):
@@ -663,7 +671,7 @@ class Launcher(Adw.Application):
             }[name]
             self.set_combo(row, list(mapping), fallback, fallback)
             self.refresh_combo_title(row, list(mapping))
-        for name in ("overlay", "audio"):
+        for name in ("overlay", "audio", "intro"):
             row = self.rows.get(name)
             if isinstance(row, Adw.SwitchRow):
                 row.set_active(False)
