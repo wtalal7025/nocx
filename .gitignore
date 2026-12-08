@@ -10,3 +10,6 @@
 /__pycache__/
 **/__pycache__/
 *.py[cod]
+
+# Scratch probes and one-off diagnostics. Nothing here belongs in history.
+/.temp/

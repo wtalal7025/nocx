@@ -23,7 +23,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
-from . import profiles, systeminfo  # noqa: E402
+from . import diag, profiles, systeminfo  # noqa: E402
 from .config import EnvFile, IniFile  # noqa: E402
 from .prereq_page import PrereqPage  # noqa: E402
 
@@ -39,6 +39,8 @@ class Launcher(Adw.Application):
             flags=Gio.ApplicationFlags.FLAGS_NONE,
         )
         self.install = systeminfo.find_install()
+        diag.run_start()
+        diag.record_install(self.install)
         self.gpu = systeminfo.detect_gpu()
         self.env = EnvFile(systeminfo.ENV_FILE)
         self.ini = IniFile(self.install.settings_ini) if self.install.settings_ini else None
@@ -48,7 +50,11 @@ class Launcher(Adw.Application):
         # Play needs two things: the game files found, and every blocking
         # requirement present. `prereqs_ready` is pushed by the page.
         self.prereqs_ready = False
-        self.prereq_page = PrereqPage(self.on_prereqs_ready, root=self.install.root)
+        self.prereq_page = PrereqPage(
+            self.on_prereqs_ready,
+            root=self.install.root,
+            install_missing=self.install.missing,
+        )
         self.game_row: Adw.ActionRow | None = None
         self.game_error: Gtk.Label | None = None
         self.tier_note: Gtk.Label | None = None
@@ -470,6 +476,9 @@ class Launcher(Adw.Application):
             self.show_game_error(f"Could not save the choice: {error}")
             return
         self.install = systeminfo.find_install()
+        # The page caches why the install is unusable, so it has to be told
+        # again or it keeps reporting the previous verdict.
+        self.prereq_page.install_missing = tuple(self.install.missing)
         if self.game_row is not None:
             self.game_row.set_subtitle(self.game_subtitle())
         self.update_play()
@@ -568,8 +577,13 @@ class Launcher(Adw.Application):
     def update_play(self) -> None:
         """Play is enabled only when both the game files and every blocking
         requirement are present."""
+        enabled = self.install.ok and self.prereqs_ready
+        # Recorded on every change, not once at startup: the page pushes
+        # readiness asynchronously, so the final verdict is only known after
+        # the checks have run.
+        diag.record_gate(self.install.ok, self.prereqs_ready, enabled, self.launch_summary())
         if self.play_button is not None:
-            self.play_button.set_sensitive(self.install.ok and self.prereqs_ready)
+            self.play_button.set_sensitive(enabled)
         if self.status is not None and not self.status.get_text().startswith("Starting"):
             self.status.set_text(self.launch_summary())
 

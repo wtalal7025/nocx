@@ -19,7 +19,7 @@ gi.require_version("Vte", "3.91")
 
 from gi.repository import Adw, Gdk, GLib, Gtk, Pango, Vte  # noqa: E402
 
-from . import prereqs  # noqa: E402
+from . import diag, prereqs  # noqa: E402
 
 # The terminal sits in a plain card, so without this the first column of
 # output touches the card's edge and the last column hides under the
@@ -90,9 +90,12 @@ class PrereqPage:
     are relative to it, so they are run from there.
     """
 
-    def __init__(self, on_ready, root: Path | None = None) -> None:
+    def __init__(self, on_ready, root: Path | None = None, install_missing=()) -> None:
         self.on_ready = on_ready
         self.root = root
+        # Why the install itself is unusable, if it is. This page only checks
+        # packages, so without these it reports all-green while Play is off.
+        self.install_missing: tuple[str, ...] = tuple(install_missing)
         self.checks: list[prereqs.Check] = []
         self.rows: dict[str, Adw.ActionRow] = {}
         self.icons: dict[str, Gtk.Image] = {}
@@ -328,6 +331,9 @@ class PrereqPage:
 
     def refresh(self) -> None:
         self.checks = prereqs.run_all()
+        # Written before the gate is evaluated, so the log shows the checks
+        # that produced the decision rather than the decision alone.
+        diag.record_checks(self.checks)
         for check in self.checks:
             row = self.rows.get(check.key)
             if row is not None:
@@ -403,6 +409,13 @@ class PrereqPage:
         blocking = prereqs.blocking(self.checks)
         if blocking:
             self.write(f"\n{len(blocking)} requirement(s) still missing.\n")
+        elif self.install_missing:
+            # Every package is present but Play is still off, because the
+            # layer or the game was not found. Saying "Play is enabled" here
+            # is what made this undiagnosable.
+            self.write("\nAll packages are present, but Play is still disabled:\n")
+            for item in self.install_missing:
+                self.write(f"  - {item}\n")
         else:
             self.write("\nAll requirements are met. Play is enabled.\n")
 

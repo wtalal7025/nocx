@@ -105,6 +105,12 @@ jobs:
       - name: Build
         run: bash linux/build.sh
 
+      - name: Confirm the release shader payload matches the build
+        # run.sh prefers bin/shader-replace over target/shader-replace, so a
+        # divergence between the two ships a shader set nobody tested. This
+        # is what let Tester #1 run 86 shaders when the release ships 87.
+        run: bash linux/check-shaders.sh
+
       - name: Confirm the binary was produced
         run: |
           exe="target/x86_64-pc-windows-msvc/release/nocx.exe"
@@ -206,6 +212,9 @@ jobs:
 
       - name: Build from the tag
         run: bash linux/build.sh
+
+      - name: Confirm the release shader payload matches the build
+        run: bash linux/check-shaders.sh
 
       - name: Confirm the binary is no older than its source
         run: bash linux/check-fresh.sh

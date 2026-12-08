@@ -191,12 +191,31 @@ fi
 export NOCX_CACHE_DIR="${NOCX_CACHE_DIR:-$(nocx_to_wine_path "$NOCX_LINUX_CACHE")}"
 export NOCX_DATA_DIR="${NOCX_DATA_DIR:-$(nocx_to_wine_path "$NOCX_LINUX_DATA/data")}"
 
-SHADER_REPLACE_DIR="$REPO_ROOT/target/shader-replace"
-if [[ ! -d "$SHADER_REPLACE_DIR" && -d "$REPO_ROOT/bin/shader-replace" ]]; then
-  # Release package layout.
-  SHADER_REPLACE_DIR="$REPO_ROOT/bin/shader-replace"
+# Shader replacements: the release payload in bin/ wins over the dev build
+# output in target/.
+#
+# WHY (2026-12-08, Tester #1): this used to check target/shader-replace first
+# and fall back to bin/ only when target/ was absent. A source checkout has
+# both, and target/ holds whatever the last local build produced, so the
+# release payload was silently ignored and users ran a stale set. His log
+# showed `usable=86` from target/ while bin/ ships 87.
+#
+# bin/ is what the tarball is built from and what the published SHA256SUMS
+# cover, so it is authoritative whenever it exists. NOCX_SHADER_REPLACE from
+# linux.env still overrides both, unchanged.
+SHADER_REPLACE_DIR="$REPO_ROOT/bin/shader-replace"
+if [[ ! -d "$SHADER_REPLACE_DIR" ]]; then
+  # Dev checkout with no release payload staged: the build output is all there is.
+  SHADER_REPLACE_DIR="$REPO_ROOT/target/shader-replace"
 fi
 if [[ -d "$SHADER_REPLACE_DIR" && -z "${NOCX_SHADER_REPLACE:-}" ]]; then
+  if [[ "$SHADER_REPLACE_DIR" == "$REPO_ROOT/bin/shader-replace" && -d "$REPO_ROOT/target/shader-replace" ]]; then
+    _bin_n=$(find "$REPO_ROOT/bin/shader-replace" -maxdepth 1 -name '*.dxil' | wc -l)
+    _tgt_n=$(find "$REPO_ROOT/target/shader-replace" -maxdepth 1 -name '*.dxil' | wc -l)
+    echo "[run.sh] WARNING: using the release payload bin/shader-replace ($_bin_n shaders)."
+    echo "[run.sh]          target/shader-replace ($_tgt_n shaders) is being shadowed."
+    echo "[run.sh]          Delete target/ to remove this warning; the release set is correct."
+  fi
   export NOCX_SHADER_REPLACE
   NOCX_SHADER_REPLACE="$(nocx_to_wine_path "$SHADER_REPLACE_DIR")"
 fi

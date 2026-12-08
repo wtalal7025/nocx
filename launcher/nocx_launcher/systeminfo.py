@@ -57,10 +57,37 @@ class Install:
     settings_ini: Path | None = None
     title_id: str = ""
     missing: list[str] = field(default_factory=list)
+    # Every path discovery looked at, in order, so a failed search can say
+    # where it looked instead of only that it failed.
+    tried: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return not self.missing
+
+
+def _run_script_under(root: Path) -> Path | None:
+    """The `linux/run.sh` under `root`, or None.
+
+    A release unpacked as the README says lands one level down: the tarball
+    holds `nocx-v0.0.3/`, so `~/nocx` holds `~/nocx/nocx-v0.0.3/linux/run.sh`
+    and `~/nocx/linux/run.sh` does not exist. Check the root itself, then its
+    immediate children, so both a source checkout and an unpacked release
+    resolve. Only one level is searched: deeper guessing would pick an
+    unrelated folder that happens to contain a `linux` directory.
+    """
+    direct = root / "linux" / "run.sh"
+    if direct.is_file():
+        return direct
+    try:
+        children = sorted(p for p in root.iterdir() if p.is_dir())
+    except OSError:
+        return None
+    for child in children:
+        nested = child / "linux" / "run.sh"
+        if nested.is_file():
+            return nested
+    return None
 
 
 def _read(path: Path) -> str:
@@ -174,33 +201,87 @@ def recommended_preload_threads() -> str:
     return str(max(2, min(6, threads // 2)))
 
 
+def _env_home() -> Path | None:
+    """`NOCX_HOME` from the environment, then from `linux.env`, or None."""
+    raw = os.environ.get("NOCX_HOME")
+    if not raw and ENV_FILE.exists():
+        for line in ENV_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("NOCX_HOME="):
+                raw = _unquote(line.split("=", 1)[1])
+                break
+    if not raw:
+        return None
+    # linux.env writes NOCX_HOME="$HOME/.local/share/nocx" literally, so an
+    # unexpanded value used to resolve to a folder named `$HOME` that does
+    # not exist. Same expansion `saved_game_exe` already applies.
+    expanded = os.path.expandvars(raw.replace("$HOME", str(HOME)))
+    return Path(expanded.replace("Z:\\", "/").replace("\\", "/"))
+
+
+def _self_root() -> Path | None:
+    """The install this launcher was started from, or None.
+
+    The README says to extract the tarball and run `./launcher/nocx-launcher`
+    from inside it, which puts the install wherever the user happened to
+    extract. No fixed list of candidate folders can cover that, so the
+    launcher's own location is the most reliable source: `nocx-launcher`
+    lives in `<root>/launcher/`, so its parent's parent is the root.
+
+    Only accepted when it really holds `linux/run.sh`; a launcher copied
+    somewhere on its own must not claim a root that is not there.
+    """
+    try:
+        here = Path(__file__).resolve()
+    except OSError:
+        return None
+    # <root>/launcher/nocx_launcher/systeminfo.py -> <root>
+    root = here.parent.parent.parent
+    if (root / "linux" / "run.sh").is_file():
+        return root
+    return None
+
+
 def find_install(exe_hint: str | None = None) -> Install:
     """Locate the layer and the game. Records what is missing rather than
     failing, so the launcher can show a precise message."""
     install = Install()
 
-    for candidate in INSTALL_CANDIDATES:
-        run = candidate / "linux" / "run.sh"
-        if run.exists():
-            install.root = candidate
+    # The launcher usually sits inside the install it is meant to launch, so
+    # its own path is checked first. This resolves the README's layout from
+    # any extraction directory, including one level down.
+    own = _self_root()
+    if own is not None:
+        install.tried.append(f"{own} (this launcher's own folder)")
+        run = _run_script_under(own)
+        if run is not None:
+            install.root = run.parent.parent
             install.run_script = run
-            break
+
+    # An explicit NOCX_HOME wins over anything guessed from the path: the user
+    # named the folder, so a self-derived root must not override it.
+    if install.root is None:
+        env_home = _env_home()
+        if env_home is not None:
+            install.tried.append(f"{env_home} (NOCX_HOME)")
+            run = _run_script_under(env_home)
+            if run is not None:
+                install.root = env_home
+                install.run_script = run
 
     if install.root is None:
-        env_home = None
-        if ENV_FILE.exists():
-            for line in ENV_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
-                if line.startswith("NOCX_HOME="):
-                    env_home = _unquote(line.split("=", 1)[1])
-                    break
-        if env_home:
-            root = Path(env_home.replace("Z:\\", "/").replace("\\", "/"))
-            if (root / "linux" / "run.sh").exists():
-                install.root = root
-                install.run_script = root / "linux" / "run.sh"
+        for candidate in INSTALL_CANDIDATES:
+            install.tried.append(str(candidate))
+            run = _run_script_under(candidate)
+            if run is not None:
+                install.root = run.parent.parent
+                install.run_script = run
+                break
 
     if install.run_script is None:
-        install.missing.append("the compatibility layer (linux/run.sh) was not found")
+        install.missing.append(
+            "the compatibility layer (linux/run.sh) was not found in any of: "
+            + ", ".join(install.tried)
+        )
         return install
 
     # The title id directory holds settings.ini.
