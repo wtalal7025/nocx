@@ -84,6 +84,14 @@ GATHERED=(
   0aa7934094794dbf.compute.dxil
 )
 
+is_gathered() {
+  local name="$1" g
+  for g in "${GATHERED[@]}"; do
+    [[ "$name" == "$g" ]] && return 0
+  done
+  return 1
+}
+
 FAILED=0
 COMPARED=0
 
@@ -141,7 +149,28 @@ fi
 # --- build <-> payload -----------------------------------------------------
 # Only when both exist. A clean checkout has no bin/ (it is gitignored), and a
 # release tarball has no target/, so neither alone can be compared.
+#
+# One exception, added 2026-12-08: 0aa7934094794dbf.compute.dxil is now tracked
+# in git on its own, because no build can produce it and a clone needs the face
+# fix. That makes bin/shader-replace/ exist in a clean checkout holding ONLY
+# gathered binaries - 1 file against 86 in the build. Comparing those as if they
+# were a release payload fails CI on a correct tree. A payload with no
+# build-produced shader at all is a checkout, not a payload, so skip it and
+# compare sources <-> build instead.
+payload_is_gathered_only=0
 if [[ -d "$PAYLOAD" && -d "$BUILD" ]]; then
+  for f in $(dxil_names "$PAYLOAD"); do
+    is_gathered "$f" || { payload_is_gathered_only=0; break; }
+    payload_is_gathered_only=1
+  done
+fi
+
+if [[ -d "$PAYLOAD" && -d "$BUILD" && "$payload_is_gathered_only" -eq 1 ]]; then
+  COMPARED=1
+  count=$(dxil_names "$PAYLOAD" | wc -l)
+  say "payload: $count gathered .dxil in bin/shader-replace"
+  say "  this is a git checkout, not a release payload - nothing to compare"
+elif [[ -d "$PAYLOAD" && -d "$BUILD" ]]; then
   COMPARED=1
   mapfile -t PAYLOAD_FILES < <(dxil_names "$PAYLOAD")
   mapfile -t BUILD_FILES < <(dxil_names "$BUILD")
@@ -150,14 +179,6 @@ if [[ -d "$PAYLOAD" && -d "$BUILD" ]]; then
     printf 'error: %s contains no .dxil files\n' "$PAYLOAD" >&2
     exit 2
   fi
-
-  is_gathered() {
-    local name="$1" g
-    for g in "${GATHERED[@]}"; do
-      [[ "$name" == "$g" ]] && return 0
-    done
-    return 1
-  }
 
   # The payload must not be missing anything the build produces: run.sh's
   # fallback would otherwise silently hand users a different set.
