@@ -253,12 +253,14 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "nocx"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "blake3",
  "clap",
  "memchr",
+ "nocx-coop",
+ "nocx-coop-shell",
  "nocx-core",
  "nocx-game",
  "nocx-hle",
@@ -272,8 +274,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "nocx-abi"
+version = "0.0.1"
+
+[[package]]
+name = "nocx-coop"
+version = "0.0.1"
+dependencies = [
+ "nocx-abi",
+ "tracing",
+ "windows-sys",
+]
+
+[[package]]
+name = "nocx-coop-shell"
+version = "0.0.1"
+dependencies = [
+ "nocx-abi",
+ "nocx-coop",
+ "nocx-hle",
+ "nocx-loader",
+ "tracing",
+ "windows-sys",
+]
+
+[[package]]
 name = "nocx-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "thiserror",
@@ -282,11 +309,11 @@ dependencies = [
 
 [[package]]
 name = "nocx-formats"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "nocx-game"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "memchr",
  "nocx-core",
@@ -300,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "nocx-gpu"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -318,9 +345,10 @@ dependencies = [
 
 [[package]]
 name = "nocx-hle"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "blake3",
+ "nocx-abi",
  "nocx-core",
  "nocx-formats",
  "nocx-game",
@@ -336,11 +364,12 @@ dependencies = [
 
 [[package]]
 name = "nocx-loader"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "blake3",
  "iced-x86",
+ "nocx-abi",
  "nocx-core",
  "nocx-pe",
  "nocx-tracy",
@@ -351,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "nocx-pe"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "object",
  "thiserror",
@@ -359,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "nocx-pipeline"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -370,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "nocx-shader"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "blake3",
  "nocx-tracy",
@@ -382,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "nocx-tracy"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "tracy-client",
  "tracy-client-sys",

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "apps/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
@@ -12,6 +12,9 @@ publish = false
 [workspace.dependencies]
 # Internal crates
 nocx-core = { path = "crates/nocx-core" }
+nocx-abi = { path = "crates/nocx-abi" }
+nocx-coop = { path = "crates/nocx-coop" }
+nocx-coop-shell = { path = "crates/nocx-coop-shell" }
 nocx-pe = { path = "crates/nocx-pe" }
 nocx-loader = { path = "crates/nocx-loader" }
 nocx-hle = { path = "crates/nocx-hle" }

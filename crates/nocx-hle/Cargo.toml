@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+nocx-abi.workspace = true
 nocx-core.workspace = true
 nocx-gpu.workspace = true
 nocx-loader.workspace = true

@@ -36,6 +36,8 @@ pub fn run(
     nocx_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
     nocx_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
+    // Co-op (NOCX_COOP, launcher Multiplayer): its settings read before the title runs; off, nothing of it runs.
+    nocx_coop_shell::start();
     let image = nocx_loader::load(&prepared, &images)?;
     // The title's watchdog is fed while a draw or dispatch waits for its
     // pipeline (`nocx_gpu::pipeline`, "wait for every pipeline").
@@ -125,6 +127,10 @@ pub fn run(
         inner: &resolver,
         dlls: &dlls,
     };
+    // Bink movie skipping (`NOCX_SKIP_BINK` / `NOCX_SKIP_INTRO`): outermost,
+    // so it also sees the exports the title's own DLLs resolve (Bink itself).
+    // Off unless asked for, so this changes nothing by default.
+    let with_dlls = nocx_hle::modules::bink::SkipMovies { inner: &with_dlls };
     let show = |name: &str, report: BindReport| {
         println!(
             "bound          {name}: {} hle, {} host, {} title, {} missing",
@@ -159,6 +165,14 @@ pub fn run(
             Some("xbox") => None,
             Some("playstation" | "ps" | "dualsense") => Some(nocx_game::prompts::Style::PlayStation),
             Some("keys" | "keycaps" | "keyboard" | "kb") => Some(nocx_game::prompts::Style::KeyCaps),
+            // No `NOCX_PROMPTS`, so the player's own `bindings.ini` decides. Its
+            // `Prompts = auto|keyboard|xbox` setting was written but never read:
+            // `want_key_prompts()` existed and was exported, but nothing called it,
+            // so a keyboard player got stock Xbox icons. With MnK on, `auto` now
+            // yields key caps, which is what the in-game Controls page says it does.
+            _ if nocx_hle::modules::gameinput::want_key_prompts() => {
+                Some(nocx_game::prompts::Style::KeyCaps)
+            }
             _ if nocx_hle::modules::gameinput::playstation_pad_present() => {
                 Some(nocx_game::prompts::Style::PlayStation)
             }
@@ -258,6 +272,9 @@ pub fn run(
     // hooks (active when `NOCX_MNK != 0` and `NOCX_NATIVE_MOUSE != 0`).
     // SAFETY: `image` is mapped and no title thread runs yet.
     unsafe { nocx_hle::mousehook::install(image.base()) };
+    // Co-op: its natives found in the title's code and its one hook, after every patch of ours (a native entry of
+    // ours it meets is refused cleanly by its prologue check). Off, it returns at once.
+    nocx_coop_shell::title_mapped(image.base(), &hash);
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, nocx_hle::modules::placement::title_thread)? };
     let code = main
@@ -433,6 +450,10 @@ impl LateDlls {
                     inner: &old,
                     dlls: &new,
                 };
+                // Bink movie skipping reaches DLLs the title loads later too
+                // (`NOCX_SKIP_BINK` / `NOCX_SKIP_INTRO`); outermost, as at
+                // startup. Off unless asked for.
+                let resolver = nocx_hle::modules::bink::SkipMovies { inner: &resolver };
                 for (name, dll) in &new {
                     println!(
                         "title dll      {name} at {:#x} (loaded by the title)",

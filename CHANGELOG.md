@@ -1,0 +1,114 @@
+# Changelog
+
+All notable changes to nocx are recorded here. Numbers in this file were
+measured on real hardware unless the line says otherwise.
+
+## v0.0.1 — 2026-12-08
+
+First public release.
+
+### Added
+
+- **Graphical launcher** with four tabs: Graphics, System, Pre-Requirements,
+  About. Written for people who do not want to edit config files.
+- **Pre-Requirements tab.** Six checks: `umu-run`, `winetricks`, Vulkan driver,
+  Vulkan tools, Proton Experimental, and native `d3dcompiler_47.dll`. It shows
+  a review panel listing exactly what will be installed, runs the install in an
+  embedded terminal, and keeps Play locked until every check passes.
+- **Game folder picker** with validation. The launcher confirms the folder
+  really holds the game before accepting it, and remembers the choice. Replaces
+  silent auto-detection, which guessed wrong on non-standard layouts.
+- **VRAM presets** for 8 GB, 10–12 GB and 16 GB+ cards, plus an Advanced
+  expander for the quality keys that have not been measured.
+- **Intro skip.** The opening Bink movies are skipped when `NOCX_SKIP_INTRO=1`.
+  This is a port of Larp's movie skipper, wired as the outermost resolver so
+  exports resolved by title DLLs are covered too.
+- **Merged jaxe 12.08.1.** Three new crates (`nocx-abi`, `nocx-coop`,
+  `nocx-coop-shell`), plus screenshot support, numbered overlay panels, an
+  HDR10 colour cache, overflow-hardened byte views, and a termination-aware
+  async submit.
+- **`Shift`+`2`** copies the current frame to the clipboard.
+
+### Performance — measured on an RX 9070 XT (16 GB)
+
+Baseline before this release was 24.0 fps / 42.2 ms per frame.
+
+| Chain | Floor | Typical | Peak |
+|---|---|---|---|
+| 1440p output, 0.6667 scale, frame generation off | 38 | 40–46 | 50 |
+| 1440p output, 0.6667 scale, frame generation on (XeSS 2x) | 25 | 29–30 | 36 |
+| 4K output, 0.5 scale, frame generation on (XeSS 2x) | 24 | 29–33 | 33 |
+
+- `NOCX_PRELOAD_THREADS=6` alone took in-world frame rate from 24.0 to 30.6 fps.
+  Blob names are content-addressed, so raising the worker count does **not**
+  invalidate an existing cache.
+- **Frame generation is a net loss at 1440p output.** It made the floor worse,
+  25 fps against 38. It only pays off at 4K output, where the base frame is
+  expensive. Every preset therefore defaults to frame generation off.
+- **The 35+ fps floor is not reachable on this card.** 38 fps is the best floor
+  measured. Earlier guidance that treated 35+ as achievable was wrong.
+
+### Fixed
+
+- **Double launcher window.** Starting the launcher a second time opened a
+  second window, because D-Bus activation forwarding fired `activate` again.
+  The launcher now presents the existing window instead.
+- **Crushed Proton row.** A 66-character path in the row's suffix squeezed the
+  title into vertical text. The title is now single-line and the path sits in
+  the subtitle.
+- **Terminal hint text wrapping** in the Pre-Requirements tab.
+- **Launcher icons not refreshing** after a check ran.
+- **Vte `spawn_async` callback** now uses the correct five-argument signature.
+
+### Investigated and deliberately not shipped
+
+- **Anti-Lag 2 toggle.** Anti-Lag 2 does load on Linux — `AmdExtD3DCreateInterface`
+  returns a usable interface. But it is off by design whenever frame generation
+  is running, and frame generation off is already the fast path. A switch that
+  silently does nothing is worse than no switch, so it is not exposed.
+- **FSR frame generation.** Pairing FSR 4 upscaling with FSR 3.1 frame
+  generation produced ghosting and broken textures. Reverted; XeSS is the only
+  frame generator offered.
+- **`NOCX_RESOLUTION` for lowering the pixel workload.** It lowers the upscale
+  target and the internal render size, but it does **not** shrink the back
+  buffer, which stays pinned at 3840x2160. The launcher prints a warning that
+  Series X builds allocate a fixed 64 MiB 4K backbuffer arena and *can* assert
+  on lower resolutions. That risk was tested and did not appear — see the
+  "Resolution setting" section below. It is kept in the presets.
+- **Editing the game's own `settings.xml`.** The file accepts a 1440p value and
+  keeps it, but the back buffer is still 3840x2160 on the next start. The Series
+  X build reads its size before that file. Dead end.
+
+### Resolution setting — tested, kept
+
+`NOCX_RESOLUTION=2560x1440` is what every VRAM preset sets, and the launcher
+prints a warning that Series X builds "can assert on lower resolutions". That
+warning is a risk statement, not an observed failure, so it was tested rather
+than acted on.
+
+A 3 min 26 s in-world run with the presets' exact value:
+
+| Check | Result |
+|---|---|
+| Output size reported to the title | 2560x1440 |
+| Back buffer / swap chain | 3840x2160 (pinned, as expected) |
+| Shaders replaced | 87 |
+| Peak draws per frame | 8,278 (menu is ~13, so this is in-world) |
+| Assert, panic, exception, abort | none |
+
+So the setting is kept. What it does **not** do is shrink the back buffer, so it
+buys less than the name suggests. The measured gain at 1440p output is a floor
+of 24 → 25 fps and a peak of 33 → 36. Internal scale below 0.6667 gains nothing
+further, because the floor is bound by the 4K present, not by shading cost.
+
+### Known limits
+
+- Only the 16 GB preset was measured. The 8 GB and 10–12 GB presets are
+  calculated from the texture rule, not tested.
+- Only Proton Experimental was tested. Other Proton versions start the game but
+  were not measured.
+- The remaining frame cost is the 4K present. It cannot be reduced from the
+  configuration side.
+- The first start after this build rebuilds the DirectStorage cache once,
+  because the cache header magic changed from `jaxe dstorage` to `nocx dstorage`.
+  Harmless, slightly slower first start.

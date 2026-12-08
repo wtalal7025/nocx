@@ -1,0 +1,72 @@
+name: build
+
+on:
+  push:
+    branches: [master, main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build nocx.exe (Windows MSVC target on Linux)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm curl ca-certificates
+
+      - name: Install DXC (DirectX shader compiler)
+        run: |
+          DXC_TAG=v1.8.2408
+          curl -fsSL -o dxc.tar.gz \
+            "https://github.com/microsoft/DirectXShaderCompiler/releases/download/${DXC_TAG}/linux_dxc_${DXC_TAG}.x86_64.tar.gz"
+          sudo mkdir -p /opt/dxc
+          sudo tar -xzf dxc.tar.gz -C /opt/dxc
+          sudo chmod +x /opt/dxc/bin/*
+          echo "/opt/dxc/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.98.1'
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - name: Install cargo-xwin
+        run: cargo install cargo-xwin --locked
+
+      - name: Verify build dependencies
+        run: bash linux/build.sh --check-deps
+
+      # Formatting is not enforced yet: `cargo fmt --check` currently reports
+      # thousands of diffs across the tree, mostly in code merged from
+      # upstream. Running it here would fail every build for reasons
+      # unrelated to the change. Once the tree is formatted, replace this with:
+      #   run: cargo fmt --check
+
+      - name: Build
+        run: bash linux/build.sh
+
+      - name: Confirm the binary was produced
+        run: |
+          exe="target/x86_64-pc-windows-msvc/release/nocx.exe"
+          if [ ! -f "$exe" ]; then
+            echo "::error::build finished but $exe is missing"
+            exit 1
+          fi
+          ls -l "$exe"
+          file "$exe"
+
+      - name: Upload the built layer
+        uses: actions/upload-artifact@v4
+        with:
+          name: nocx-exe
+          path: target/x86_64-pc-windows-msvc/release/nocx.exe
+          if-no-files-found: error

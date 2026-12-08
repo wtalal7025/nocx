@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+nocx-coop.workspace = true
+nocx-coop-shell.workspace = true
 nocx-core.workspace = true
 nocx-pe.workspace = true
 nocx-loader.workspace = true

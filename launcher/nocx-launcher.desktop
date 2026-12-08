@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Nocx
+GenericName=Game launcher
+Comment=Pre-launch settings for the compatibility layer
+Exec=%h/.local/bin/nocx-launcher
+Icon=applications-games
+Terminal=false
+Categories=Game;
+Keywords=game;launcher;settings;
+StartupNotify=true

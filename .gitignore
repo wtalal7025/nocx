@@ -1,2 +1,7 @@
 /target
 **/*.rs.bk
+
+# Runtime payloads. These are third-party binaries (Intel XeSS, AMD FidelityFX)
+# and the compiled shader-replacement set. They are ~187 MB and are shipped in
+# the release archive, not in git history.
+/bin
