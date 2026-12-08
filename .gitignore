@@ -4,7 +4,14 @@
 # Runtime payloads. These are third-party binaries (Intel XeSS, AMD FidelityFX)
 # and the compiled shader-replacement set. They are ~187 MB and are shipped in
 # the release archive, not in git history.
-/bin
+/bin/*
+# One exception: 0aa7934094794dbf.compute.dxil is the AMD 1.2.3 mouth coherency
+# barrier that fixes the torn-face glitch. It is a gathered binary with no .hlsl
+# in shaders/replace/, so no build can produce it. Without it in git a clone
+# silently runs 86 shaders from target/ and the face tears. It is 4.8 KB.
+!/bin/shader-replace/
+/bin/shader-replace/*
+!/bin/shader-replace/0aa7934094794dbf.compute.dxil
 
 # Python bytecode caches, written whenever the launcher runs.
 /__pycache__/
@@ -17,3 +24,8 @@
 # Release archives are uploaded to GitHub Releases, never committed: a 134 MB
 # tarball in history cannot be removed without rewriting it.
 /dist/
+
+# The Windows launcher, an upstream leftover: nothing on Linux references it and
+# its update check points at a third-party server. Kept on disk, not in git, in
+# case it is ever needed again. It is also kept out of the release archive.
+/release/nocx.ps1
