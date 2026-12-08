@@ -201,6 +201,21 @@ The build produces a Windows `.exe` on Linux. The release archive also carries
 
 ---
 
+## Credits
+
+Nocx exists because of the work of the projects and people it was built on:
+
+- **CNF**
+- **Larp**
+- **Jaxe**
+- **SousaTrashBin**
+- **iceboerg00**
+
+Thank you. The intro skip, the shader replacement set and the AMD-specific
+tuning in this tree come from that work.
+
+---
+
 ## Licence
 
 Licensed under the GNU General Public License v3.0 or later (see `LICENSE`).
