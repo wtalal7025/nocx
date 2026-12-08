@@ -37,27 +37,37 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang-18 lld-18 llvm-18 curl ca-certificates
 
-      - name: Provide clang-cl and lld-link
-        # Ubuntu ships neither tool under the unversioned name that
-        # build.sh --check-deps requires, so both need a link onto PATH.
+      - name: Provide the LLVM tools on PATH
+        # Ubuntu installs the versioned LLVM tools only under
+        # /usr/lib/llvm-18/bin and puts nothing in /usr/bin, while the build
+        # asks for unsuffixed names. Three tools are affected:
         #
-        # clang-cl: no Ubuntu package provides it at all. clang-18 installs
-        # /usr/lib/llvm-18/bin/clang and nothing creates the wrapper, unlike
-        # Debian and pikaOS which add it. clang picks its driver mode from
-        # argv[0], so a symlink named clang-cl is a real clang-cl: it reports
-        # Target: x86_64-pc-windows-msvc and accepts CL-only /Brepro, while
-        # the same binary named clang reports x86_64-pc-linux-gnu.
+        #   clang-cl  - no Ubuntu package provides it at all. clang picks its
+        #               driver mode from argv[0], so a symlink named clang-cl
+        #               is a real clang-cl: it reports
+        #               Target: x86_64-pc-windows-msvc and accepts CL-only
+        #               /Brepro, while the same binary named clang reports
+        #               x86_64-pc-linux-gnu. Debian and pikaOS add this
+        #               wrapper; Ubuntu does not.
+        #   lld-link  - shipped only as /usr/bin/lld-link-18.
+        #   llvm-ar   - needed by cc-rs for blake3's C code, shipped only
+        #               under /usr/lib/llvm-18/bin.
         #
-        # lld-link: lld-18 installs /usr/bin/lld-link-18, suffixed, so
-        # `command -v lld-link` fails even though the linker is present.
+        # Adding the directory to PATH covers the rest, so a future cc-rs or
+        # xwin tool that wants llvm-nm or llvm-rc does not fail the same way.
         run: |
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
           if ! command -v clang-cl >/dev/null 2>&1; then
             sudo ln -sf /usr/lib/llvm-18/bin/clang /usr/local/bin/clang-cl
           fi
-          if ! command -v lld-link >/dev/null 2>&1; then
-            sudo ln -sf /usr/lib/llvm-18/bin/lld-link /usr/local/bin/lld-link
-          fi
-          clang-cl --version
+          for tool in clang-cl lld-link llvm-ar llvm-nm llvm-rc; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "::error::$tool is still not on PATH"
+              exit 1
+            fi
+            echo "ok: $tool -> $(command -v "$tool")"
+          done
+          clang-cl --version | head -2
           lld-link --version
 
       - name: Install DXC (DirectX shader compiler)
@@ -133,27 +143,37 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang-18 lld-18 llvm-18 curl ca-certificates
 
-      - name: Provide clang-cl and lld-link
-        # Ubuntu ships neither tool under the unversioned name that
-        # build.sh --check-deps requires, so both need a link onto PATH.
+      - name: Provide the LLVM tools on PATH
+        # Ubuntu installs the versioned LLVM tools only under
+        # /usr/lib/llvm-18/bin and puts nothing in /usr/bin, while the build
+        # asks for unsuffixed names. Three tools are affected:
         #
-        # clang-cl: no Ubuntu package provides it at all. clang-18 installs
-        # /usr/lib/llvm-18/bin/clang and nothing creates the wrapper, unlike
-        # Debian and pikaOS which add it. clang picks its driver mode from
-        # argv[0], so a symlink named clang-cl is a real clang-cl: it reports
-        # Target: x86_64-pc-windows-msvc and accepts CL-only /Brepro, while
-        # the same binary named clang reports x86_64-pc-linux-gnu.
+        #   clang-cl  - no Ubuntu package provides it at all. clang picks its
+        #               driver mode from argv[0], so a symlink named clang-cl
+        #               is a real clang-cl: it reports
+        #               Target: x86_64-pc-windows-msvc and accepts CL-only
+        #               /Brepro, while the same binary named clang reports
+        #               x86_64-pc-linux-gnu. Debian and pikaOS add this
+        #               wrapper; Ubuntu does not.
+        #   lld-link  - shipped only as /usr/bin/lld-link-18.
+        #   llvm-ar   - needed by cc-rs for blake3's C code, shipped only
+        #               under /usr/lib/llvm-18/bin.
         #
-        # lld-link: lld-18 installs /usr/bin/lld-link-18, suffixed, so
-        # `command -v lld-link` fails even though the linker is present.
+        # Adding the directory to PATH covers the rest, so a future cc-rs or
+        # xwin tool that wants llvm-nm or llvm-rc does not fail the same way.
         run: |
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
           if ! command -v clang-cl >/dev/null 2>&1; then
             sudo ln -sf /usr/lib/llvm-18/bin/clang /usr/local/bin/clang-cl
           fi
-          if ! command -v lld-link >/dev/null 2>&1; then
-            sudo ln -sf /usr/lib/llvm-18/bin/lld-link /usr/local/bin/lld-link
-          fi
-          clang-cl --version
+          for tool in clang-cl lld-link llvm-ar llvm-nm llvm-rc; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "::error::$tool is still not on PATH"
+              exit 1
+            fi
+            echo "ok: $tool -> $(command -v "$tool")"
+          done
+          clang-cl --version | head -2
           lld-link --version
 
       - name: Install DXC (DirectX shader compiler)
