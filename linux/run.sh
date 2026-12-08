@@ -201,6 +201,21 @@ if [[ -d "$SHADER_REPLACE_DIR" && -z "${NOCX_SHADER_REPLACE:-}" ]]; then
   NOCX_SHADER_REPLACE="$(nocx_to_wine_path "$SHADER_REPLACE_DIR")"
 fi
 
+# Intel XeSS and AMD FidelityFX payloads. The release package ships them in
+# bin/, but nothing used to point at them: a user with no NOCX_XESS_PATH /
+# NOCX_FSR_PATH in linux.env got no XeSS at all and no FSR loader, so
+# upscaling silently fell back to whatever the title does on its own. Resolve
+# them from bin/ the same way shader-replace is, only when the user has not
+# chosen a folder. An explicit value in linux.env still wins.
+for payload in xess fsr; do
+  var="NOCX_${payload^^}_PATH"
+  dir="$REPO_ROOT/bin/$payload"
+  if [[ -z "${!var:-}" && -d "$dir" ]]; then
+    export "$var"
+    printf -v "$var" '%s' "$(nocx_to_wine_path "$dir")"
+  fi
+done
+
 export NOCX_FRAME_RATE="${NOCX_FRAME_RATE:-60}"
 # Leave NOCX_PRELOAD_THREADS unset unless the user chose one so nocx's
 # RAM- and UMA-aware worker cap protects 16 GB systems and handhelds (#456, #755).
@@ -290,7 +305,9 @@ NOCX_FRAME_GENERATION:        ${NOCX_FRAME_GENERATION:-}
 NOCX_FRAME_GENERATOR:         ${NOCX_FRAME_GENERATOR:-}
 NOCX_REFLEX:                  ${NOCX_REFLEX:-}
 NOCX_DISPLAY_MODE:            ${NOCX_DISPLAY_MODE:-}
-NOCX_PRELOAD_THREADS:         $NOCX_PRELOAD_THREADS
+NOCX_PRELOAD_THREADS:         ${NOCX_PRELOAD_THREADS:-}
+NOCX_XESS_PATH:               ${NOCX_XESS_PATH:-}
+NOCX_FSR_PATH:                ${NOCX_FSR_PATH:-}
 NOCX_DSTORAGE_WORKERS:        $NOCX_DSTORAGE_WORKERS
 NOCX_EXE_WIN:                 $NOCX_EXE_WIN
 GAME_EXE_WIN:                 $GAME_EXE_WIN
