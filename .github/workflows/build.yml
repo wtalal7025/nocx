@@ -37,16 +37,28 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang-18 lld-18 llvm-18 curl ca-certificates
 
-      - name: Provide clang-cl
-        # No Ubuntu package ships /usr/bin/clang-cl: clang-18 installs
-        # /usr/lib/llvm-18/bin/clang and nothing creates the wrapper.
-        # clang picks its driver mode from argv[0], so a symlink named
-        # clang-cl is all it needs. build.sh --check-deps requires clang-cl.
+      - name: Provide clang-cl and lld-link
+        # Ubuntu ships neither tool under the unversioned name that
+        # build.sh --check-deps requires, so both need a link onto PATH.
+        #
+        # clang-cl: no Ubuntu package provides it at all. clang-18 installs
+        # /usr/lib/llvm-18/bin/clang and nothing creates the wrapper, unlike
+        # Debian and pikaOS which add it. clang picks its driver mode from
+        # argv[0], so a symlink named clang-cl is a real clang-cl: it reports
+        # Target: x86_64-pc-windows-msvc and accepts CL-only /Brepro, while
+        # the same binary named clang reports x86_64-pc-linux-gnu.
+        #
+        # lld-link: lld-18 installs /usr/bin/lld-link-18, suffixed, so
+        # `command -v lld-link` fails even though the linker is present.
         run: |
           if ! command -v clang-cl >/dev/null 2>&1; then
             sudo ln -sf /usr/lib/llvm-18/bin/clang /usr/local/bin/clang-cl
           fi
+          if ! command -v lld-link >/dev/null 2>&1; then
+            sudo ln -sf /usr/lib/llvm-18/bin/lld-link /usr/local/bin/lld-link
+          fi
           clang-cl --version
+          lld-link --version
 
       - name: Install DXC (DirectX shader compiler)
         run: |
@@ -121,16 +133,28 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang-18 lld-18 llvm-18 curl ca-certificates
 
-      - name: Provide clang-cl
-        # No Ubuntu package ships /usr/bin/clang-cl: clang-18 installs
-        # /usr/lib/llvm-18/bin/clang and nothing creates the wrapper.
-        # clang picks its driver mode from argv[0], so a symlink named
-        # clang-cl is all it needs. build.sh --check-deps requires clang-cl.
+      - name: Provide clang-cl and lld-link
+        # Ubuntu ships neither tool under the unversioned name that
+        # build.sh --check-deps requires, so both need a link onto PATH.
+        #
+        # clang-cl: no Ubuntu package provides it at all. clang-18 installs
+        # /usr/lib/llvm-18/bin/clang and nothing creates the wrapper, unlike
+        # Debian and pikaOS which add it. clang picks its driver mode from
+        # argv[0], so a symlink named clang-cl is a real clang-cl: it reports
+        # Target: x86_64-pc-windows-msvc and accepts CL-only /Brepro, while
+        # the same binary named clang reports x86_64-pc-linux-gnu.
+        #
+        # lld-link: lld-18 installs /usr/bin/lld-link-18, suffixed, so
+        # `command -v lld-link` fails even though the linker is present.
         run: |
           if ! command -v clang-cl >/dev/null 2>&1; then
             sudo ln -sf /usr/lib/llvm-18/bin/clang /usr/local/bin/clang-cl
           fi
+          if ! command -v lld-link >/dev/null 2>&1; then
+            sudo ln -sf /usr/lib/llvm-18/bin/lld-link /usr/local/bin/lld-link
+          fi
           clang-cl --version
+          lld-link --version
 
       - name: Install DXC (DirectX shader compiler)
         run: |
