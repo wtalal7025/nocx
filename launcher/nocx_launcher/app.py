@@ -347,6 +347,18 @@ class Launcher(Adw.Application):
         if self.install.exe:
             files.add(self.info_row("Game", str(self.install.exe)))
 
+        # play.log and launcher.log both land in ~/.local/share/nocx. Users were
+        # hunting for that folder by hand to send logs back, so open it for them.
+        logs = Adw.ActionRow()
+        logs.set_title("Logs")
+        logs.set_subtitle(str(systeminfo.DATA_DIR))
+        logs.set_subtitle_lines(0)
+        open_logs = Gtk.Button(label="Open log folder")
+        open_logs.set_valign(Gtk.Align.CENTER)
+        open_logs.connect("clicked", self.on_open_logs)
+        logs.add_suffix(open_logs)
+        files.add(logs)
+
         if self.install.missing:
             problem = Adw.PreferencesGroup()
             problem.set_title("Not found")
@@ -705,6 +717,38 @@ class Launcher(Adw.Application):
             fsr4.set_active(True)
         if self.status:
             self.status.set_text("Reset to the recommended settings.")
+
+    def on_open_logs(self, _button: Gtk.Button) -> None:
+        """Open the folder holding play.log and launcher.log.
+
+        The folder only exists once something has run, so create it first:
+        otherwise the first press on a fresh install does nothing and looks
+        broken. Never raises: a failure is reported in the status line.
+        """
+        folder = systeminfo.DATA_DIR
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            if self.status:
+                self.status.set_text(f"Could not create {folder}: {error}")
+            return
+
+        uri = Gio.File.new_for_path(str(folder)).get_uri()
+        try:
+            # Gtk.show_uri is the GTK-native path and reuses the session's
+            # default file manager.
+            Gtk.show_uri(self, uri, GLib.get_current_time())
+        except (GLib.Error, TypeError, RuntimeError):
+            # No portal and no default handler registered: fall back to
+            # xdg-open, which every desktop installs.
+            try:
+                subprocess.Popen(["xdg-open", str(folder)])
+            except OSError as error:
+                if self.status:
+                    self.status.set_text(f"Could not open {folder}: {error}")
+                return
+        if self.status:
+            self.status.set_text(f"Opened {folder}")
 
     def on_play(self, _button: Gtk.Button) -> None:
         if not self.install.ok or self.install.run_script is None:

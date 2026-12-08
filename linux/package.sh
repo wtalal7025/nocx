@@ -120,6 +120,11 @@ cp -a "$REPO_ROOT/bin" "$STAGE/bin"
 cp -a "$REPO_ROOT/launcher" "$STAGE/launcher"
 cp -a "$REPO_ROOT/release" "$STAGE/release"
 
+# The Windows launcher is an upstream leftover: nothing on Linux references it
+# and its update check points at a third-party server, so it must not reach
+# users. It stays on disk (gitignored) in case it is ever wanted again.
+rm -f "$STAGE/release/nocx.ps1"
+
 mkdir -p "$STAGE/linux"
 # Only the scripts a user runs. The build script is included so a user can
 # rebuild the layer from a checkout without hunting for it.

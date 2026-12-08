@@ -60,7 +60,49 @@ to build from source.
   selects `bin/` with 87 and warns that 86 is shadowed; release-only selects
   `bin/`; dev-only falls back to `target/`; an explicit override wins.
 
+- **Anyone building from source never got the face fix, in any version.**
+  `bin/shader-replace/0aa7934094794dbf.compute.dxil` is the AMD 1.2.3 mouth
+  coherency barrier that fixes the torn-face glitch. It has no `.hlsl` in
+  `shaders/replace/`, so no build can produce it, and it was gitignored along
+  with the rest of `bin/`. A clone therefore ran 86 shaders from `target/` and
+  the face tore — the tester hit this on both v0.0.3 and v0.0.4, and his two
+  v0.0.4 logs show it directly:
+
+  ```
+  folder=...nocx\target\shader-replace
+  usable=86
+  ```
+
+  That file is now tracked in git (4.8 KB, sha256
+  `ee22288faafb63950e59a6386ece66719fa1995cbd631f997db21ac5404f8b44`,
+  byte-identical to the one in the published v0.0.4 tarball) and the rest of
+  `bin/` stays ignored. `run.sh` copies it into `target/shader-replace/` when
+  a source build lacks it, so a from-source run gets all 87.
+
+  Folder selection now compares shader counts instead of testing for the
+  directory: with one file tracked, a fresh clone has a `bin/shader-replace/`
+  that exists but holds a single shader, and choosing it on existence alone
+  would have run `usable=1`. If the shader is missing everywhere, the run says
+  so in plain words instead of starting with a tearing face.
+
+  Verified from a real `git clone` of this tree with `target/` populated to 86:
+  `usable=87`, face shader injected, `target/` chosen over the 1-file `bin/`.
+  With the shader removed from both, the run reports the missing file. The
+  release unpack still selects `bin/` with 87.
+
 ### Added
+
+- **"Open log folder" in the launcher.** `play.log` and `launcher.log` both
+  land in `~/.local/share/nocx/`, and people were hunting for that folder by
+  hand to send logs back. The button sits in the Files group, shows the path,
+  creates the folder if nothing has run yet, and falls back to `xdg-open`
+  when the desktop has no portal handler. A failure is reported in the status
+  line; it never raises.
+
+  Verified against the real module with a stub window: creates the folder,
+  uses `Gtk.show_uri` with a `file://` URI on `DATA_DIR`, falls back to
+  `xdg-open` when `show_uri` fails, reports an error when both fail, and
+  works when the folder already exists.
 
 - **`linux/package.sh`.** v0.0.1 to v0.0.3 were packed by hand and nothing
   recorded how, so the layout could not be reproduced or checked. The script

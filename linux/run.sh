@@ -201,20 +201,51 @@ export NOCX_DATA_DIR="${NOCX_DATA_DIR:-$(nocx_to_wine_path "$NOCX_LINUX_DATA/dat
 # showed `usable=86` from target/ while bin/ ships 87.
 #
 # bin/ is what the tarball is built from and what the published SHA256SUMS
-# cover, so it is authoritative whenever it exists. NOCX_SHADER_REPLACE from
-# linux.env still overrides both, unchanged.
-SHADER_REPLACE_DIR="$REPO_ROOT/bin/shader-replace"
-if [[ ! -d "$SHADER_REPLACE_DIR" ]]; then
-  # Dev checkout with no release payload staged: the build output is all there is.
-  SHADER_REPLACE_DIR="$REPO_ROOT/target/shader-replace"
+# cover, so it is authoritative whenever it is complete. NOCX_SHADER_REPLACE
+# from linux.env still overrides both, unchanged.
+#
+# WHY COUNT AND NOT EXISTENCE (2026-12-08): 0aa7934094794dbf.compute.dxil is
+# tracked in git on its own, because it is a gathered binary with no .hlsl and
+# no build can produce it. That leaves bin/shader-replace/ existing in a fresh
+# clone with only that one file. Testing for the directory alone would pick it
+# and run `usable=1`, far worse than the 86 a source build used to get. Pick the
+# folder with more shaders instead.
+#
+# WHY INJECT (2026-12-08): a source build produces 86 shaders in target/ and
+# cannot produce the mouth coherency shader, so the face tears for anyone who
+# builds from source. The tracked copy in bin/ is copied into target/ so a
+# source build runs the full 87.
+GATHERED_SHADER="0aa7934094794dbf.compute.dxil"
+_bin_dir="$REPO_ROOT/bin/shader-replace"
+_tgt_dir="$REPO_ROOT/target/shader-replace"
+_bin_n=0
+_tgt_n=0
+[[ -d "$_bin_dir" ]] && _bin_n=$(find "$_bin_dir" -maxdepth 1 -name '*.dxil' | wc -l)
+[[ -d "$_tgt_dir" ]] && _tgt_n=$(find "$_tgt_dir" -maxdepth 1 -name '*.dxil' | wc -l)
+
+if (( _bin_n > _tgt_n )); then
+  SHADER_REPLACE_DIR="$_bin_dir"
+elif (( _tgt_n > 0 )); then
+  SHADER_REPLACE_DIR="$_tgt_dir"
+  if (( _bin_n > 0 && _tgt_n < 87 )) && [[ -f "$_bin_dir/$GATHERED_SHADER" && ! -f "$_tgt_dir/$GATHERED_SHADER" ]]; then
+    cp -f "$_bin_dir/$GATHERED_SHADER" "$_tgt_dir/$GATHERED_SHADER"
+    echo "[run.sh] Added the mouth coherency shader to target/shader-replace."
+    echo "[run.sh] Without it a source build runs 86 shaders and faces tear."
+  fi
+else
+  SHADER_REPLACE_DIR=""
 fi
-if [[ -d "$SHADER_REPLACE_DIR" && -z "${NOCX_SHADER_REPLACE:-}" ]]; then
-  if [[ "$SHADER_REPLACE_DIR" == "$REPO_ROOT/bin/shader-replace" && -d "$REPO_ROOT/target/shader-replace" ]]; then
-    _bin_n=$(find "$REPO_ROOT/bin/shader-replace" -maxdepth 1 -name '*.dxil' | wc -l)
-    _tgt_n=$(find "$REPO_ROOT/target/shader-replace" -maxdepth 1 -name '*.dxil' | wc -l)
+
+if [[ -n "$SHADER_REPLACE_DIR" && -z "${NOCX_SHADER_REPLACE:-}" ]]; then
+  if [[ "$SHADER_REPLACE_DIR" == "$_bin_dir" && _tgt_n -gt 0 ]]; then
     echo "[run.sh] WARNING: using the release payload bin/shader-replace ($_bin_n shaders)."
     echo "[run.sh]          target/shader-replace ($_tgt_n shaders) is being shadowed."
     echo "[run.sh]          Delete target/ to remove this warning; the release set is correct."
+  fi
+  if [[ ! -f "$SHADER_REPLACE_DIR/$GATHERED_SHADER" ]]; then
+    echo "[run.sh] ERROR: $GATHERED_SHADER is missing from $SHADER_REPLACE_DIR." >&2
+    echo "[run.sh]        That shader fixes the torn-face glitch. Without it faces tear." >&2
+    echo "[run.sh]        Get it from the release archive, or re-clone." >&2
   fi
   export NOCX_SHADER_REPLACE
   NOCX_SHADER_REPLACE="$(nocx_to_wine_path "$SHADER_REPLACE_DIR")"
