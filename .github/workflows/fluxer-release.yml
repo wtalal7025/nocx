@@ -1,0 +1,98 @@
+name: Announce release on Fluxer
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fluxer-release-${{ github.event.release.id }}
+  cancel-in-progress: false
+
+jobs:
+  announce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RELEASE_PING_ROLE_ID: "1579639998796275715"
+      # Discord-compatible limit is 2000; keep a small safety margin.
+      MAX_CONTENT_LENGTH: "1990"
+    steps:
+      - name: Check webhook secret
+        shell: bash
+        env:
+          FLUXER_WEBHOOK_URL: ${{ secrets.FLUXER_WEBHOOK_URL }}
+        run: |
+          if [ -z "${FLUXER_WEBHOOK_URL}" ]; then
+            echo "::error title=Missing secret::FLUXER_WEBHOOK_URL is not set. Add it under Settings > Secrets and variables > Actions > New repository secret."
+            exit 1
+          fi
+
+      - name: Build webhook payload
+        shell: bash
+        run: |
+          payload="${RUNNER_TEMP}/fluxer-payload.json"
+
+          # Release data is read from the event file, never interpolated into the script.
+          jq \
+            --arg role "${RELEASE_PING_ROLE_ID}" \
+            --argjson max "${MAX_CONTENT_LENGTH}" \
+            '
+            # Length/truncation in UTF-16 code units, which is how the 2000 limit is counted.
+            def u16len: [explode[] | if . > 65535 then 2 else 1 end] | add // 0;
+            def u16take($n):
+              reduce explode[] as $c ({out: [], len: 0, done: false};
+                if .done then .
+                else (if $c > 65535 then 2 else 1 end) as $w
+                  | if .len + $w > $n then .done = true
+                    else .out += [$c] | .len += $w end
+                end)
+              | .out | implode;
+            def trim: sub("\\A\\s+"; "") | sub("\\s+\\z"; "");
+
+            .release as $r
+            | ($r.prerelease == true) as $pre
+            | (($r.name // "") | trim) as $name
+            | ((if $name != "" then $name else ($r.tag_name // "") end) | sub("\\Anocx\\s+"; ""; "i")) as $title
+            | (if $pre then "" else "<@&\($role)>\n" end) as $ping
+            | "\($ping)🚀 **Nocx \($title)**\(if $pre then " (pre-release)" else "" end) is out!" as $head
+            | "\n\n\($r.html_url)" as $tail
+            | (($r.body // "") | gsub("\r\n?"; "\n") | trim) as $notes
+            | ($max - ($head | u16len) - ($tail | u16len) - 2) as $budget
+            | (if $notes == "" or $budget < 2 then ""
+               elif ($notes | u16len) <= $budget then "\n\n" + $notes
+               else "\n\n" + ($notes | u16take($budget - 1) | sub("\\s+\\z"; "")) + "…"
+               end) as $body
+            | {
+                username: "Nocx",
+                content: ($head + $body + $tail),
+                allowed_mentions: {
+                  parse: [],
+                  roles: (if $pre then [] else [$role] end)
+                }
+              }
+            ' "${GITHUB_EVENT_PATH}" > "${payload}"
+
+          length="$(jq -r '[.content | explode[] | if . > 65535 then 2 else 1 end] | add' "${payload}")"
+          if [ "${length}" -ge 2000 ]; then
+            echo "::error::Built content is ${length} characters, over the 2000 limit."
+            exit 1
+          fi
+
+          echo "Payload (${length} characters of content):"
+          jq . "${payload}"
+
+      - name: Post to Fluxer
+        shell: bash
+        env:
+          FLUXER_WEBHOOK_URL: ${{ secrets.FLUXER_WEBHOOK_URL }}
+        run: |
+          curl --fail-with-body --silent --show-error \
+            --retry 3 --retry-delay 5 \
+            -X POST \
+            -H "Content-Type: application/json" \
+            --data-binary "@${RUNNER_TEMP}/fluxer-payload.json" \
+            "${FLUXER_WEBHOOK_URL}"
+          echo "Release announced on Fluxer."
