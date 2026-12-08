@@ -35,7 +35,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld llvm curl ca-certificates
+            clang-18 lld-18 llvm-18 curl ca-certificates
+
+      - name: Provide clang-cl
+        # No Ubuntu package ships /usr/bin/clang-cl: clang-18 installs
+        # /usr/lib/llvm-18/bin/clang and nothing creates the wrapper.
+        # clang picks its driver mode from argv[0], so a symlink named
+        # clang-cl is all it needs. build.sh --check-deps requires clang-cl.
+        run: |
+          if ! command -v clang-cl >/dev/null 2>&1; then
+            sudo ln -sf /usr/lib/llvm-18/bin/clang /usr/local/bin/clang-cl
+          fi
+          clang-cl --version
 
       - name: Install DXC (DirectX shader compiler)
         run: |
@@ -108,7 +119,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld llvm curl ca-certificates
+            clang-18 lld-18 llvm-18 curl ca-certificates
+
+      - name: Provide clang-cl
+        # No Ubuntu package ships /usr/bin/clang-cl: clang-18 installs
+        # /usr/lib/llvm-18/bin/clang and nothing creates the wrapper.
+        # clang picks its driver mode from argv[0], so a symlink named
+        # clang-cl is all it needs. build.sh --check-deps requires clang-cl.
+        run: |
+          if ! command -v clang-cl >/dev/null 2>&1; then
+            sudo ln -sf /usr/lib/llvm-18/bin/clang /usr/local/bin/clang-cl
+          fi
+          clang-cl --version
 
       - name: Install DXC (DirectX shader compiler)
         run: |
