@@ -271,6 +271,7 @@ OWNED_ENV = (
     "NOCX_XMA_PRIORITY",
     "NOCX_PERF_OVERLAY",
     "NOCX_SKIP_INTRO",
+    "NOCX_ANTILAG2",
 )
 
 # The same options as settings.ini keys, for the ones that exist there. The

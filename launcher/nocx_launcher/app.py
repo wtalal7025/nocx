@@ -205,6 +205,16 @@ class Launcher(Adw.Application):
         group.add(intro)
         self.rows["intro"] = intro
 
+        antilag = Adw.SwitchRow()
+        antilag.set_title("Anti-Lag 2")
+        antilag.set_subtitle(
+            "AMD only. Shortens the delay from a key press to the frame showing it. "
+            "Needs frame generation off."
+        )
+        antilag.set_active(self.env.get("NOCX_ANTILAG2") == "1")
+        group.add(antilag)
+        self.rows["antilag"] = antilag
+
         page.add(self.advanced_group())
         self.update_tier_note()
         return page
@@ -621,6 +631,7 @@ class Launcher(Adw.Application):
             "FSR4_UPGRADE": "1" if self._switch("fsr4") else None,
             "NOCX_XMA_PRIORITY": "1" if self._switch("audio") else None,
             "NOCX_SKIP_INTRO": "1" if self._switch("intro") else None,
+            "NOCX_ANTILAG2": "1" if self._switch("antilag") else None,
         }
         # `default` means "leave the title's own value": unset, not the word.
         for key in ("NOCX_RESOLUTION", "NOCX_FRAME_RATE"):
@@ -671,7 +682,7 @@ class Launcher(Adw.Application):
             }[name]
             self.set_combo(row, list(mapping), fallback, fallback)
             self.refresh_combo_title(row, list(mapping))
-        for name in ("overlay", "audio", "intro"):
+        for name in ("overlay", "audio", "intro", "antilag"):
             row = self.rows.get(name)
             if isinstance(row, Adw.SwitchRow):
                 row.set_active(False)
