@@ -342,6 +342,39 @@ def resolve_game_exe(folder: Path) -> Path | None:
     return None
 
 
+def title_id_from_manifest(exe: Path | None) -> str | None:
+    """The title id as uppercase hex, read from the game's own manifest.
+
+    `install.title_id` only exists once the game has run, because it is read
+    from the `settings.ini` the layer writes. A save pack must be installable
+    before that first run, so the id is read from `MicrosoftGame.config`
+    beside the executable instead - the same `Game/TitleId` element
+    `apps/nocx/src/run.rs` reads to build the storage folder.
+
+    None when there is no executable, no manifest, or no usable id, so the
+    caller can say so rather than write a save into a guessed folder.
+    """
+    if exe is None:
+        return None
+    manifest = exe.parent / "MicrosoftGame.config"
+    try:
+        text = manifest.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    # The element may carry attributes (`<TitleId value="..."/>`) or wrap its
+    # text (`<TitleId>...</TitleId>`); take whichever is present.
+    match = re.search(r"<TitleId\b[^>]*\bvalue\s*=\s*[\"']([0-9A-Fa-f]+)[\"']", text)
+    if match is None:
+        match = re.search(r"<TitleId\b[^>]*>\s*([0-9A-Fa-f]+)\s*</TitleId>", text)
+    if match is None:
+        return None
+    try:
+        # The layer formats it as `{:08X}`, so it must be a real number.
+        return f"{int(match.group(1), 16):08X}"
+    except ValueError:
+        return None
+
+
 def game_folder_problem(folder: Path) -> str | None:
     """Why `folder` is not a usable game folder, or None when it is."""
     try:

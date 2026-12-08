@@ -23,7 +23,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
-from . import diag, profiles, systeminfo  # noqa: E402
+from . import diag, profiles, saves, systeminfo  # noqa: E402
 from .config import EnvFile, IniFile  # noqa: E402
 from .prereq_page import PrereqPage  # noqa: E402
 
@@ -59,6 +59,12 @@ class Launcher(Adw.Application):
         self.game_error: Gtk.Label | None = None
         self.tier_note: Gtk.Label | None = None
         self._chooser: Gtk.FileChooserNative | None = None
+        # Set in build(): the window the dialogs hang off, and the Saves tab's
+        # widgets. Declared here so the handlers never see an undefined name.
+        self.window: Adw.ApplicationWindow | None = None
+        self.saves_title_id: str | None = None
+        self.saves_state_row: Adw.ActionRow | None = None
+        self.saves_button: Gtk.Button | None = None
         self.connect("activate", self.on_activate)
 
     # --- window ------------------------------------------------------------
@@ -79,6 +85,7 @@ class Launcher(Adw.Application):
         window.present()
 
     def build(self, window: Adw.ApplicationWindow) -> Gtk.Widget:
+        self.window = window
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
         header.set_title_widget(Adw.WindowTitle(title="Nocx", subtitle="Pre-launch settings"))
@@ -88,6 +95,7 @@ class Launcher(Adw.Application):
         stack.add_titled(self.graphics_page(), "graphics", "Graphics")
         stack.add_titled(self.system_page(), "system", "System")
         stack.add_titled(self.prereq_page.build(), "prereqs", "Pre-Requirements")
+        stack.add_titled(self.saves_page(), "saves", "Saves")
         stack.add_titled(self.about_page(), "about", "About")
 
         switcher = Adw.ViewSwitcher()
@@ -334,6 +342,19 @@ class Launcher(Adw.Application):
         startup.add(audio)
         self.rows["audio"] = audio
 
+        # The layer reads NOCX_PROMPTS at startup and has no "draw nothing"
+        # mode: `xbox` keeps the title's own button icons, which is what
+        # turning the keyboard hints off means here.
+        hints = Adw.SwitchRow()
+        hints.set_title("Keyboard button hints")
+        hints.set_subtitle(
+            "Show keyboard keys on the game's button prompts. "
+            "Turn off to keep the title's own controller icons."
+        )
+        hints.set_active(self.env.get("NOCX_PROMPTS", "auto") in ("auto", "keyboard"))
+        startup.add(hints)
+        self.rows["hints"] = hints
+
         files = Adw.PreferencesGroup()
         files.set_title("Files")
         files.set_description("Where the game is. Change this if the game is not in the default place.")
@@ -365,6 +386,46 @@ class Launcher(Adw.Application):
             page.add(problem)
             for item in self.install.missing:
                 problem.add(self.info_row("Missing", item))
+        return page
+
+    def saves_page(self) -> Gtk.Widget:
+        """Install a ready-made save so the game can be played at once."""
+        page = Adw.PreferencesPage()
+
+        group = Adw.PreferencesGroup()
+        group.set_title("Starter save")
+        group.set_description(
+            "A save with story progress already made, so you can play right away "
+            "instead of starting from the beginning."
+        )
+        page.add(group)
+
+        self.saves_title_id = systeminfo.title_id_from_manifest(self.install.exe) or self.install.title_id
+        data = systeminfo.DATA_DIR / "data"
+
+        group.add(self.info_row("What it holds", "3 save slots and the game's own settings"))
+        self.saves_state_row = self.info_row("Your save now", saves.describe(data, self.saves_title_id))
+        group.add(self.saves_state_row)
+
+        row = Adw.ActionRow()
+        row.set_title("Install the starter save")
+        row.set_subtitle_lines(0)
+        if not self.saves_title_id:
+            row.set_subtitle("Pick the game folder first: its save location is not known yet.")
+        else:
+            row.set_subtitle("Your current save is moved to a backup folder first, never deleted.")
+        self.saves_button = Gtk.Button(label="Install")
+        self.saves_button.set_valign(Gtk.Align.CENTER)
+        self.saves_button.set_sensitive(bool(self.saves_title_id))
+        self.saves_button.connect("clicked", self.on_install_save)
+        row.add_suffix(self.saves_button)
+        group.add(row)
+
+        if not saves.pack_path().is_file():
+            note = Adw.PreferencesGroup()
+            note.set_title("Not available")
+            page.add(note)
+            note.add(self.info_row("Pack missing", str(saves.pack_path())))
         return page
 
     def about_page(self) -> Gtk.Widget:
@@ -658,6 +719,9 @@ class Launcher(Adw.Application):
             "NOCX_XMA_PRIORITY": "1" if self._switch("audio") else None,
             "NOCX_SKIP_INTRO": "1" if self._switch("intro") else None,
             "NOCX_ANTILAG2": "1" if self._switch("antilag") else None,
+            # `xbox` is the layer's off state for prompts; `auto` lets it pick
+            # keycaps when mouse and keyboard is on.
+            "NOCX_PROMPTS": "auto" if self._switch("hints") else "xbox",
         }
         # `default` means "leave the title's own value": unset, not the word.
         for key in ("NOCX_RESOLUTION", "NOCX_FRAME_RATE"):
@@ -749,6 +813,52 @@ class Launcher(Adw.Application):
                 return
         if self.status:
             self.status.set_text(f"Opened {folder}")
+
+    def on_install_save(self, _button: Gtk.Button) -> None:
+        """Install the starter pack, after confirming a replacement.
+
+        The install itself never raises and always backs up what is there, so
+        the only thing left to guard here is the user's intent: replacing a
+        save they may have played on is not something to do on one click.
+        """
+        data = systeminfo.DATA_DIR / "data"
+        if not self.saves_title_id:
+            if self.status:
+                self.status.set_text("The game's save folder is not known yet. Pick the game folder first.")
+            return
+
+        folder = saves.title_folder(data, self.saves_title_id)
+        has_save = (folder / "saves").is_dir()
+        if has_save:
+            dialog = Adw.MessageDialog(
+                transient_for=self.window,
+                heading="Replace your current save?",
+                body=(
+                    "The save you have now will be moved to a backup folder, not deleted. "
+                    f"The starter save is then installed into {folder}."
+                ),
+            )
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("install", "Install")
+            dialog.set_response_appearance("install", Adw.ResponseAppearance.SUGGESTED)
+            dialog.set_default_response("cancel")
+
+            def answered(dialog: Adw.MessageDialog, response: str) -> None:
+                dialog.close()
+                if response == "install":
+                    self._run_install(data)
+
+            dialog.connect("response", answered)
+            dialog.present()
+            return
+        self._run_install(data)
+
+    def _run_install(self, data: Path) -> None:
+        result = saves.install(saves.pack_path(), data, self.saves_title_id)
+        if self.status:
+            self.status.set_text(result.message)
+        if self.saves_state_row is not None:
+            self.saves_state_row.set_subtitle(saves.describe(data, self.saves_title_id))
 
     def on_play(self, _button: Gtk.Button) -> None:
         if not self.install.ok or self.install.run_script is None:

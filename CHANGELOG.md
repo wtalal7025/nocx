@@ -92,6 +92,33 @@ to build from source.
 
 ### Added
 
+- **"Keyboard button hints" switch.** `NOCX_PROMPTS` was already read by the
+  layer at startup and had no control anywhere, so the only way to change it
+  was a hand edit to `linux.env` — which the launcher then overwrote on the
+  next Play. The switch writes `auto` (keycaps when mouse and keyboard is on)
+  or `xbox` (the title's own button icons). The layer has no "draw nothing"
+  mode, so `xbox` is what turning the hints off means.
+
+  Verified against the real module: on writes `auto`, off writes `xbox`, and
+  the key is in `OWNED_ENV` so a hand edit survives.
+
+- **"Saves" tab with a starter save.** A new install has no save, so the game
+  starts from the beginning. The tab installs a ready-made save — 3 slots plus
+  the title's own settings — with one click. Any save already there is moved to
+  a timestamped `save-backup-YYYYmmdd-HHMMSS` folder first, never deleted, and
+  replacing an existing save asks for confirmation. A pack holding no
+  `SARC…~` or `Player~` folder is refused before anything is written.
+
+  The title id is read from the game's own `MicrosoftGame.config`, so a pack
+  can be installed before the game has ever run; `install.title_id` only
+  existed once the layer had written `settings.ini`.
+
+  Verified against the real pack in a throwaway data directory: 3 slots land
+  at the console's save-container path with bytes identical to the pack,
+  `storage/` is installed, a second install moves the first save into a
+  timestamped backup and the old files survive, and a zip with no slot
+  folders writes nothing. Also verified from an unpacked release tarball.
+
 - **"Open log folder" in the launcher.** `play.log` and `launcher.log` both
   land in `~/.local/share/nocx/`, and people were hunting for that folder by
   hand to send logs back. The button sits in the Files group, shows the path,
