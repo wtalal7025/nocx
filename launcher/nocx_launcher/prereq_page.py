@@ -99,6 +99,7 @@ class PrereqPage:
         self.summary: Gtk.Label | None = None
         self.armed = False
         self.running = False
+        self.hint_written = False
         self._install_css()
 
     # --- build -------------------------------------------------------------
@@ -215,7 +216,6 @@ class PrereqPage:
         # The dark background comes from the CSS class; the padding is left to
         # the stylesheet too, so the two do not stack into double spacing.
         self.terminal.add_css_class("nocx-prereq-terminal")
-        self.write(TERMINAL_HINT)
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_child(self.terminal)
@@ -227,10 +227,31 @@ class PrereqPage:
         scroller.add_css_class("card")
         terminal_group.add(scroller)
 
+        # The hint is written only once the terminal has a real width. Fed
+        # during build, Vte lays it out on its default 80-column grid and then
+        # re-flows it when the widget is finally allocated, which left every
+        # line broken at a different column and shifted right.
+        self.terminal.connect("notify::width", self.on_first_width)
+        self.terminal.connect("realize", self.on_first_width)
+
         self.refresh()
         return page
 
     # --- terminal ----------------------------------------------------------
+
+    def on_first_width(self, _widget=None, _param=None) -> None:
+        """Write the hint the first time the terminal has a real width.
+
+        Before allocation Vte has no column count to lay text out on, so the
+        hint fed during `build` wrapped against a grid the widget did not
+        have. Writing it here puts every line on the width actually in use.
+        """
+        if self.hint_written:
+            return
+        if self.terminal is None or self.terminal.get_column_count() <= 0:
+            return
+        self.hint_written = True
+        self.write(TERMINAL_HINT)
 
     def width(self) -> int:
         """How many columns a detail line may use.
