@@ -149,3 +149,15 @@ if [[ ! -f "$exe_path" ]]; then
 fi
 
 printf 'Built: %s (%s compiled replacement shaders in target/shader-replace)\n' "$exe_path" "$dxil_count"
+
+# Record what this binary was built from, so `linux/check-fresh.sh` can tell
+# a real stale binary from a tree that merely has newer mtimes (a git checkout
+# restamps every file it writes). A dirty tree is recorded as dirty: the
+# check then falls back to comparing mtimes.
+built_from="dirty"
+if git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+  if [[ -z "$(git -C "$REPO_ROOT" status --porcelain -- crates apps shaders Cargo.toml Cargo.lock 2>/dev/null)" ]]; then
+    built_from="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || printf 'dirty')"
+  fi
+fi
+printf '%s\n' "$built_from" > "$REPO_ROOT/target/.nocx-built-from"

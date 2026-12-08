@@ -3,7 +3,24 @@
 All notable changes to nocx are recorded here. Numbers in this file were
 measured on real hardware unless the line says otherwise.
 
-## Unreleased
+## v0.0.2 — 2026-12-08
+
+Replaces v0.0.1, which shipped a binary built hours before the key cap code was
+written. If you downloaded v0.0.1, use this one.
+
+### Added
+
+- **Skip the intro movie switch** in the launcher, beside the performance
+  overlay. `NOCX_SKIP_INTRO` was in the binary but had no control and was not
+  in `OWNED_ENV`, so a hand edit to `linux.env` was overwritten on the next
+  Play. The launcher now owns the key and writes it.
+- **`linux/check-fresh.sh`** refuses to let a stale binary be packed: it fails
+  when any source file the binary is built from is newer than the binary.
+  Where the tree is a git work tree with a recorded build commit, it compares
+  content instead of mtimes, so a fresh checkout does not look stale.
+  `linux/build.sh` now records the commit it built from.
+- **A `release-check` CI job** that rebuilds from a tag, runs the host-side
+  tests, and fails if the binary is not reproducible from the tagged source.
 
 ### Changed
 

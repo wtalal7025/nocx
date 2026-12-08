@@ -70,3 +70,65 @@ jobs:
           name: nocx-exe
           path: target/x86_64-pc-windows-msvc/release/nocx.exe
           if-no-files-found: error
+
+  # A release must never ship a binary that is older than the source it was
+  # built from. v0.0.1 did exactly that: nocx.exe was built hours before the
+  # keycap code was written, so users got flat boxes instead of keycaps while
+  # the source tree looked correct.
+  #
+  # This job rebuilds from the tag and refuses to publish if the build does
+  # not reproduce the committed source. It also runs the host-side tests, so
+  # a tag that does not compile or fails a test cannot be released.
+  release-check:
+    name: Verify a tag builds from its own source
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    needs: build
+
+    steps:
+      - name: Checkout the tag
+        uses: actions/checkout@v4
+
+      - name: Install toolchain packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm curl ca-certificates
+
+      - name: Install DXC (DirectX shader compiler)
+        run: |
+          DXC_TAG=v1.8.2408
+          curl -fsSL -o dxc.tar.gz \
+            "https://github.com/microsoft/DirectXShaderCompiler/releases/download/${DXC_TAG}/linux_dxc_${DXC_TAG}.x86_64.tar.gz"
+          sudo mkdir -p /opt/dxc
+          sudo tar -xzf dxc.tar.gz -C /opt/dxc
+          sudo chmod +x /opt/dxc/bin/*
+          echo "/opt/dxc/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.98.1'
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install cargo-xwin
+        run: cargo install cargo-xwin --locked
+
+      - name: Run the host-side tests
+        run: cargo test -p nocx-game -p nocx-formats
+
+      - name: Build from the tag
+        run: bash linux/build.sh
+
+      - name: Confirm the binary is no older than its source
+        run: bash linux/check-fresh.sh
+
+      - name: Confirm the binary was produced
+        run: |
+          exe="target/x86_64-pc-windows-msvc/release/nocx.exe"
+          if [ ! -f "$exe" ]; then
+            echo "::error::build finished but $exe is missing"
+            exit 1
+          fi
+          ls -l "$exe"
+          sha256sum "$exe"
