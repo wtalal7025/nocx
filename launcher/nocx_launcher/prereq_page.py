@@ -30,6 +30,10 @@ TERMINAL_CSS = b"""
     background-color: #1e1e1e;
     color: #e6e6e6;
 }
+.nocx-prereq-hint {
+    padding: 10px 12px;
+    color: #e6e6e6;
+}
 """
 
 # The longest a check line may be before it is shortened. The terminal's text
@@ -62,19 +66,19 @@ def shorten(text: str, width: int = LINE_WIDTH) -> str:
     return f"{text[:head]}…{text[-tail:]}"
 
 
-# What the terminal shows before anything runs, so the page never looks dead.
-# Each line is kept short on purpose: the terminal does not re-wrap text, and
-# a line longer than the widget shows as a ragged break.
+# What the Output box shows before anything runs, so the page never looks
+# dead. It is a plain label rather than terminal text: Vte places its own
+# grid, and in a live window its row width and its drawn width disagreed, so
+# this text came out split mid-word and shifted right. A label wraps on the
+# widget's own width and cannot do that.
+#
+# Kept to three short lines. The box is 260px tall, and the blank lines that
+# separated these paragraphs made the label 462px, so the bottom half was
+# clipped. A label's height follows its text, so the text has to stay short.
 TERMINAL_HINT = (
-    "Nothing has run yet.\n"
-    "\n"
-    "Press 'Check again' to see what\n"
-    "this machine needs.\n"
-    "\n"
-    "If something is missing, press\n"
-    "'Install packages'. The exact\n"
-    "commands appear here for review\n"
-    "before anything runs.\n"
+    "Nothing has run yet. Press 'Check again' to see what this machine needs.\n"
+    "If something is missing, press 'Install packages'. The exact commands\n"
+    "appear here for review before anything runs."
 )
 
 
@@ -97,9 +101,9 @@ class PrereqPage:
         self.review_body: Gtk.Box | None = None
         self.install_button: Gtk.Button | None = None
         self.summary: Gtk.Label | None = None
+        self.hint_label: Gtk.Label | None = None
         self.armed = False
         self.running = False
-        self.hint_written = False
         self._install_css()
 
     # --- build -------------------------------------------------------------
@@ -225,33 +229,35 @@ class PrereqPage:
         scroller.set_size_request(-1, 260)
         scroller.set_propagate_natural_height(True)
         scroller.add_css_class("card")
-        terminal_group.add(scroller)
 
-        # The hint is written only once the terminal has a real width. Fed
-        # during build, Vte lays it out on its default 80-column grid and then
-        # re-flows it when the widget is finally allocated, which left every
-        # line broken at a different column and shifted right.
-        self.terminal.connect("notify::width", self.on_first_width)
-        self.terminal.connect("realize", self.on_first_width)
+        # The idle hint sits over the terminal and is hidden the moment real
+        # output arrives, so the two are never on screen together.
+        self.hint_label = Gtk.Label(label=TERMINAL_HINT)
+        self.hint_label.set_xalign(0.0)
+        self.hint_label.set_yalign(0.0)
+        self.hint_label.set_wrap(True)
+        self.hint_label.set_selectable(False)
+        self.hint_label.add_css_class("nocx-prereq-hint")
+        # Top-aligned, not filled: an overlay stretches a FILL child to its own
+        # height, which made this 74px label claim 409px and push the page
+        # around. START keeps it at the height its text actually needs.
+        self.hint_label.set_valign(Gtk.Align.START)
+        self.hint_label.set_halign(Gtk.Align.FILL)
+
+        overlay = Gtk.Overlay()
+        overlay.set_child(scroller)
+        overlay.add_overlay(self.hint_label)
+        terminal_group.add(overlay)
 
         self.refresh()
         return page
 
     # --- terminal ----------------------------------------------------------
 
-    def on_first_width(self, _widget=None, _param=None) -> None:
-        """Write the hint the first time the terminal has a real width.
-
-        Before allocation Vte has no column count to lay text out on, so the
-        hint fed during `build` wrapped against a grid the widget did not
-        have. Writing it here puts every line on the width actually in use.
-        """
-        if self.hint_written:
-            return
-        if self.terminal is None or self.terminal.get_column_count() <= 0:
-            return
-        self.hint_written = True
-        self.write(TERMINAL_HINT)
+    def hide_hint(self) -> None:
+        """Clear the idle hint. Called as soon as anything is written."""
+        if self.hint_label is not None:
+            self.hint_label.set_visible(False)
 
     def width(self) -> int:
         """How many columns a detail line may use.
@@ -270,6 +276,8 @@ class PrereqPage:
     def write(self, text: str) -> None:
         if self.terminal is None:
             return
+        # Real output replaces the idle hint, so the two never overlap.
+        self.hide_hint()
         self.terminal.feed(text.encode("utf-8"))
 
     def run_in_terminal(self, command: str, on_done) -> None:
