@@ -140,18 +140,29 @@ const FACE_BUTTONS: [PadControl; 4] = [PadControl::A, PadControl::B, PadControl:
 /// One icon cell: 64 pixels of 20 twips, the size of the title's own icon
 /// pictures (Series 1.0.2.1).
 const CELL_TWIPS: i32 = 1280;
-/// The cap's distance from the cell's edge and its corner radius.
+/// The cap's distance from the cell's edge. The stroke is centred on the
+/// contour and reaches half its width further, so the margin holds both.
 const CAP_MARGIN_TWIPS: i32 = 50;
-const CAP_RADIUS_TWIPS: i32 = 220;
-/// The label's distance from the cell's edge.
-const LABEL_MARGIN_TWIPS: i32 = 250;
-/// The tallest a row of a label is drawn: half the cell, so that a letter
-/// and a sign of one key are drawn the same height.
-const TALLEST_ROW_TWIPS: f64 = 640.0;
+/// The cap's corner radius: 10% of its width, as a keyboard's key cap reads
+/// rather than as a pill. Measured against the key caps the title's own
+/// prompts draw, which turn 2 to 3 pixels of a 25 pixel cap.
+const CAP_RADIUS_TWIPS: i32 = 115;
+/// The outline's width in twips: 1.5 pixels of a 64 pixel cell, enough to
+/// separate a pale cap from a pale background.
+const CAP_OUTLINE_TWIPS: i32 = 30;
+/// The label's distance from the cell's edge, inside the outline.
+const LABEL_MARGIN_TWIPS: i32 = 200;
+/// The tallest a capital letter is drawn, as a fraction of the cap's height.
+/// Every label is scaled by one rule, so that a letter and a word of keys
+/// read at the same size; a word too wide for the cap shrinks below this.
+const LABEL_CAP_HEIGHT: f64 = 0.52;
 /// The distance between a label's two rows, in ems.
 const ROW_EMS: f64 = 1.05;
 
-const WHITE: [u8; 4] = [0xFF; 4];
+/// The cap's fill: the pale grey of a key cap, not paper white, so that the
+/// outline and not the fill carries the edge against a bright scene.
+const CAP_FILL: [u8; 4] = [0xED, 0xEE, 0xF0, 0xFF];
+/// The cap's outline, and the label's colour.
 const BLACK: [u8; 4] = [0, 0, 0, 0xFF];
 
 /// A position in ems, x right; y up from the baseline in a glyph, down from
@@ -360,10 +371,15 @@ fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
     if !(widest > 0.0 && tallest_row > 0.0) {
         return None;
     }
+    // One optical target for every label: the tallest row's capital is drawn
+    // at `LABEL_CAP_HEIGHT` of the cap, whatever the word is. A word too wide
+    // or too tall for the cap's room shrinks below that. The room is the hard
+    // limit in both directions, so no label leaves the cap.
     let room = f64::from(CELL_TWIPS - 2 * LABEL_MARGIN_TWIPS);
-    let scale = (room / widest)
-        .min(room / (bottom - top))
-        .min(TALLEST_ROW_TWIPS / tallest_row);
+    let cap_height = f64::from(CELL_TWIPS - 2 * CAP_MARGIN_TWIPS) * LABEL_CAP_HEIGHT;
+    let scale = (cap_height / tallest_row)
+        .min(room / widest)
+        .min(room / (bottom - top));
     let middle = f64::from(CELL_TWIPS) / 2.0;
     let mut contours = Vec::new();
     for (row, (low, high)) in placed.iter().zip(&widths) {
@@ -549,7 +565,14 @@ pub(crate) fn key_caps(
         };
         // Fill style 0, as the title's own shapes have it: with the cap's
         // colour as style 1, the first screen stayed black in one run.
-        bodies.push(gfx::shape(*back, WHITE, &[cap()]).ok_or(Refusal::Unreadable)?);
+        let outline = gfx::Outline {
+            width: CAP_OUTLINE_TWIPS,
+            rgba: BLACK,
+        };
+        bodies.push(
+            gfx::outlined(*back, CAP_FILL, &[cap()], Some(outline))
+                .ok_or(Refusal::Unreadable)?,
+        );
         bodies.push(label);
         for &shape in rest {
             bodies.push(gfx::shape(shape, BLACK, &[]).ok_or(Refusal::Unreadable)?);
@@ -708,7 +731,10 @@ mod tests {
         DEFINE_SHAPE_3, PLACE_OBJECT_3, SHOW_FRAME, icon_movie, known_icons, mask, parts, picture,
         place, tag,
     };
-    use super::{Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_label, label};
+    use super::{
+        BLACK, CAP_OUTLINE_TWIPS, Glyph, ICONS, Refusal, controls, icon_number, input_labels,
+        key_caps, key_label, label,
+    };
 
     #[test]
     fn look_prompts_match_the_stock_controls() {
@@ -770,13 +796,27 @@ mod tests {
             .collect()
     }
 
-    /// The fill a written shape has, after its id and 7 bytes of bounds.
+    /// The fill a written shape has, after its id and 7 bytes of bounds: a
+    /// count, a solid type and four bytes of RGBA.
     fn fill(body: &[u8]) -> &[u8] {
-        &body[9..17]
+        &body[9..15]
     }
 
-    const WHITE_FILL: [u8; 8] = [1, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0x10];
-    const BLACK_FILL: [u8; 8] = [1, 0, 0, 0, 0, 0xFF, 0, 0x10];
+    /// The line style a written shape has, after its fill: a count, then a
+    /// `u16` width in twips and four bytes of RGBA. `None` for a shape with
+    /// no line style at all.
+    fn stroke(body: &[u8]) -> Option<(u16, [u8; 4])> {
+        let count = *body.get(15)?;
+        if count == 0 {
+            return None;
+        }
+        assert_eq!(count, 1, "one line style at most");
+        let width = u16::from_le_bytes([body[16], body[17]]);
+        Some((width, [body[18], body[19], body[20], body[21]]))
+    }
+
+    const CAP_FILL_STYLE: [u8; 6] = [1, 0, 0xED, 0xEE, 0xF0, 0xFF];
+    const BLACK_FILL: [u8; 6] = [1, 0, 0, 0, 0, 0xFF];
 
     /// Checks that the shapes `redrawn` names were drawn anew and every
     /// other shape kept the fixtures' picture.
@@ -787,7 +827,7 @@ mod tests {
     }
 
     #[test]
-    fn every_known_icon_becomes_a_white_cap_under_a_black_label() {
+    fn every_known_icon_becomes_an_outlined_cap_under_a_black_label() {
         let mut icons = known_icons();
         // An icon whose number is not a gamepad control keeps its picture.
         icons.push((3, vec![1, 2]));
@@ -805,8 +845,16 @@ mod tests {
             .concat();
             match (id < 100, id % 100) {
                 (true, _) => assert_eq!(body, picture(id), "{id}"),
-                (false, 0) => assert_eq!(fill(body), WHITE_FILL, "{id}"),
-                (false, 1) => assert_eq!(fill(body), BLACK_FILL, "{id}"),
+                (false, 0) => {
+                    assert_eq!(fill(body), CAP_FILL_STYLE, "{id}");
+                    // The cap is stroked in black, so it reads against a
+                    // pale scene as a key and not as a white patch.
+                    assert_eq!(stroke(body), Some((CAP_OUTLINE_TWIPS as u16, BLACK)), "{id}");
+                }
+                (false, 1) => {
+                    assert_eq!(fill(body), BLACK_FILL, "{id}");
+                    assert_eq!(stroke(body), None, "the label is not stroked");
+                }
                 (false, _) => assert_eq!(body, empty, "{id}"),
             }
         }
@@ -963,8 +1011,14 @@ mod tests {
 
         for (id, body) in shape_bodies(&redrawn) {
             match id % 100 {
-                2 => assert_eq!(fill(body), WHITE_FILL, "{id}"),
-                1 => assert_eq!(fill(body), BLACK_FILL, "{id}"),
+                2 => {
+                    assert_eq!(fill(body), CAP_FILL_STYLE, "{id}");
+                    assert_eq!(stroke(body), Some((CAP_OUTLINE_TWIPS as u16, BLACK)), "{id}");
+                }
+                1 => {
+                    assert_eq!(fill(body), BLACK_FILL, "{id}");
+                    assert_eq!(stroke(body), None, "{id}");
+                }
                 _ => assert_eq!(body.len(), 13, "{id}"),
             }
         }
@@ -1087,18 +1141,18 @@ mod tests {
     }
 
     #[test]
-    fn one_character_is_centred_at_the_tallest_size() {
-        // Half an em drawn 640 twips tall, around the middle of a 1280-twip
-        // cell.
+    fn one_character_is_centred_at_the_cap_height_target() {
+        // Half an em drawn at the optical target: 52% of the 1180-twip cap,
+        // 614 twips tall, around the middle of a 1280-twip cell.
         assert_eq!(
             label(&["A"], &squares("A")),
             Some(vec![Contour {
-                start: Point { x: 320, y: 960 },
+                start: Point { x: 333, y: 947 },
                 edges: vec![
-                    line(320, 320),
-                    line(960, 320),
-                    line(960, 960),
-                    line(320, 960)
+                    line(333, 333),
+                    line(947, 333),
+                    line(947, 947),
+                    line(333, 947)
                 ],
             }])
         );
@@ -1108,24 +1162,25 @@ mod tests {
     fn four_keys_are_set_in_two_rows_inside_the_margin() {
         let contours = label(&["A", "B", "C", "D"], &squares("ABCD")).unwrap();
 
-        // 1.55 ems of height fill the 780 twips between the margins.
+        // Two rows of two keys fit the 880 twips between the margins: the
+        // rows are drawn smaller than a lone letter, and stay inside the cap.
         let starts: Vec<Point> = contours.iter().map(|contour| contour.start).collect();
         assert_eq!(
             starts,
             [
-                Point { x: 363, y: 502 },
-                Point { x: 665, y: 502 },
-                Point { x: 363, y: 1030 },
-                Point { x: 665, y: 1030 },
+                Point { x: 328, y: 484 },
+                Point { x: 668, y: 484 },
+                Point { x: 328, y: 1080 },
+                Point { x: 668, y: 1080 },
             ]
         );
         assert_eq!(
             contours[0].edges,
             [
-                line(363, 250),
-                line(615, 250),
-                line(615, 502),
-                line(363, 502)
+                line(328, 200),
+                line(612, 200),
+                line(612, 484),
+                line(328, 484)
             ]
         );
     }

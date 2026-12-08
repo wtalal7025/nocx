@@ -3,6 +3,37 @@
 All notable changes to nocx are recorded here. Numbers in this file were
 measured on real hardware unless the line says otherwise.
 
+## Unreleased
+
+### Changed
+
+- **Key caps read as keys.** A cap is now drawn as a pale grey key cap with a
+  dark outline, at a corner radius of 10% of its width (it was 18.6%, which read
+  as a pill), and its label is sized by one optical rule: a capital letter is
+  drawn at 52% of the cap's height whatever the word is. Before, three separate
+  limits applied, so a lone letter and a five-letter word sat at visibly
+  different sizes. A white cap with no outline had no edge against a bright
+  scene; the stroke is now written as a real line style on the shape.
+- **`linux/setup.sh` names the packages for your distribution** when a
+  requirement is missing. It used to suggest `nix develop`, which is a
+  developer path a player does not have.
+
+### Fixed
+
+- **The documented launcher install did not work.** Installing only the
+  `nocx-launcher` script left it unable to import `nocx_launcher` from beside
+  itself: `ModuleNotFoundError: No module named 'nocx_launcher'`. The install
+  steps now place the script and its package together and link it into
+  `~/.local/bin`, and say why. Verified by running the installed launcher.
+- **The README had no install instructions.** It explained settings but never
+  said where to download, how to check the checksum, how to unpack, or what to
+  do when something fails. An **Install in five steps** section now leads the
+  file, with the `sha256sum -c` check, per-distribution launcher dependencies,
+  and troubleshooting tables for the launcher, the requirements and the game.
+- **`nocx-game` did not compile on Linux.** `prompts/playstation.rs` logged
+  through `tracing`, which is a Windows-only dependency of that crate. The call
+  is now gated to Windows, so the crate's tests run on the host.
+
 ## v0.0.1 — 2026-12-08
 
 First public release.

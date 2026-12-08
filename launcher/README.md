@@ -15,15 +15,24 @@ two files, so a change made here is what F10 shows.
 ./nocx-launcher
 ```
 
-Or from the application menu, once installed:
+## Install it
+
+The entry point imports `nocx_launcher` from beside itself, so the script and
+its package have to be installed together. Installing only the script gives
+`ModuleNotFoundError: No module named 'nocx_launcher'`.
 
 ```bash
-install -Dm755 nocx-launcher ~/.local/bin/nocx-launcher
-install -Dm644 nocx-launcher.desktop ~/.local/share/applications/nocx-launcher.desktop
+mkdir -p ~/.local/lib/nocx-launcher ~/.local/bin ~/.local/share/applications
+install -Dm755 nocx-launcher  ~/.local/lib/nocx-launcher/nocx-launcher
+cp -r nocx_launcher           ~/.local/lib/nocx-launcher/
+ln -sf ~/.local/lib/nocx-launcher/nocx-launcher ~/.local/bin/nocx-launcher
+install -Dm644 nocx-launcher.desktop \
+  ~/.local/share/applications/nocx-launcher.desktop
 ```
 
-The `.desktop` file's `Exec=` line is written for `~/.local/bin/nocx-launcher`.
-If you install somewhere else, edit that line to match.
+The `.desktop` file's `Exec=` line is written for `~/.local/bin/nocx-launcher`,
+which is the symlink above. If you install somewhere else, edit that line to
+match.
 
 ## What it changes
 

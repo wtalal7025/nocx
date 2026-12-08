@@ -7,6 +7,130 @@ No game files are included. You need your own copy of the game.
 
 ---
 
+## Install in five steps
+
+Everything below is one terminal. Copy a line, paste it, press Enter.
+
+### 1. Download
+
+Go to the [releases page](https://github.com/wtalal7025/nocx/releases) and
+download two files from the newest release:
+
+- `nocx-v0.0.1-linux-x86_64.tar.gz` — the layer, the launcher, and the XeSS /
+  FSR / shader payloads
+- `SHA256SUMS` — the checksum, so you can prove the download is not corrupted
+
+Put both in the same folder. For the rest of this page that folder is
+`~/Downloads`.
+
+### 2. Check the download
+
+```bash
+cd ~/Downloads
+sha256sum -c SHA256SUMS
+```
+
+You want to see:
+
+```
+nocx-v0.0.1-linux-x86_64.tar.gz: OK
+```
+
+`OK` means the file is exactly what was published. Anything else — `FAILED`, a
+mismatch, or no output at all — means do not use the file: download it again.
+
+### 3. Unpack
+
+```bash
+mkdir -p ~/nocx
+tar -xzf nocx-v0.0.1-linux-x86_64.tar.gz -C ~/nocx
+```
+
+That creates `~/nocx/nocx-v0.0.1/`. You can delete the `.tar.gz` afterwards;
+the unpacked folder is what you use.
+
+### 4. Install the launcher
+
+The launcher is the window you will actually use. It is a Python script with a
+package beside it, so both have to be installed together:
+
+```bash
+cd ~/nocx/nocx-v0.0.1/launcher
+mkdir -p ~/.local/lib/nocx-launcher ~/.local/bin
+install -Dm755 nocx-launcher  ~/.local/lib/nocx-launcher/nocx-launcher
+cp -r nocx_launcher           ~/.local/lib/nocx-launcher/
+ln -sf ~/.local/lib/nocx-launcher/nocx-launcher ~/.local/bin/nocx-launcher
+mkdir -p ~/.local/share/applications
+install -Dm644 nocx-launcher.desktop \
+  ~/.local/share/applications/nocx-launcher.desktop
+```
+
+That puts the script and its package in `~/.local/lib/nocx-launcher/`, links
+`nocx-launcher` into `~/.local/bin` so you can run it by name, and adds it to
+your application menu.
+
+Do not install only the `nocx-launcher` script on its own. It imports
+`nocx_launcher` from beside itself, and without the package you get
+`ModuleNotFoundError: No module named 'nocx_launcher'`.
+
+The launcher needs Python 3.10 or newer with GTK 4 and libadwaita. On
+Debian / Ubuntu / PikaOS:
+
+```bash
+sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
+```
+
+On Fedora: `sudo dnf install python3 python3-gobject gtk4 libadwaita`.
+On Arch: `sudo pacman -S python python-gobject gtk4 libadwaita`.
+
+### 5. Run it
+
+```bash
+nocx-launcher
+```
+
+A window opens. Work through its tabs left to right:
+
+1. **System** — point it at your game folder. It checks the folder really
+   holds the game and remembers it.
+2. **Pre-Requirements** — press **Check**. Anything red, press **Install
+   missing** and read the panel: it lists what it is about to install before
+   anything runs. The **Play** button stays locked until every check passes.
+3. **Graphics** — pick the preset for your card's VRAM (see the table below).
+4. Press **Play**.
+
+The first start compiles shaders once and shows a progress bar. Later starts
+use the cache and are much faster.
+
+### If the launcher will not open
+
+Run it from a terminal to see the error:
+
+```bash
+nocx-launcher
+```
+
+| What you see | What it means | Fix |
+|---|---|---|
+| `No module named gi` | GTK bindings missing | install the packages in step 4 |
+| `No module named 'gi.repository.Gtk'` | GTK 4 missing | install `gir1.2-gtk-4.0` |
+| `No module named 'nocx_launcher'` | only the script was installed | redo step 4; the package must sit beside the script |
+| `nocx-launcher: command not found` | not on your PATH | `~/.local/bin/nocx-launcher` instead |
+| Nothing happens at all | `~/.local/bin` is not on your PATH | `export PATH="$HOME/.local/bin:$PATH"` |
+
+### If you would rather skip the launcher
+
+```bash
+cd ~/nocx/nocx-v0.0.1
+bash linux/setup.sh                                              # once
+bash linux/run.sh --no-tail "/path/to/your/game/game_scarlett_master.exe"
+```
+
+The launcher only writes `~/.config/nocx/linux.env`, so everything it does can
+be done by hand in that file.
+
+---
+
 ## Pick your settings by graphics card
 
 **This is the part that matters.** The launcher's Graphics tab has a preset for
@@ -102,6 +226,12 @@ Other distributions map to the same packages under different names:
 - **Arch / Manjaro:** `umu-launcher`, `winetricks`, `vulkan-radeon`, `vulkan-tools`
 - **openSUSE:** `umu-launcher`, `winetricks`, `Mesa-vulkan-drivers`, `vulkan-tools`
 
+On Debian / Ubuntu / PikaOS, all of the above at once:
+
+```bash
+sudo apt install umu-launcher winetricks mesa-vulkan-drivers vulkan-tools
+```
+
 ### Proton Experimental, specifically
 
 This build was tested **only** with Proton Experimental. Other Proton versions
@@ -117,35 +247,29 @@ in place, ray tracing silently stays disabled. `linux/setup.sh` replaces it with
 Microsoft's native version through winetricks. The Pre-Requirements tab detects
 the old one and tells you to run setup.
 
+### If a requirement is missing
+
+`linux/setup.sh` stops and names what it cannot find. Install the package from
+the table above with your package manager, then run it again. It does **not**
+install anything for you — the launcher's **Install missing** button is the
+only thing that does.
+
+### If the game starts but looks wrong
+
+| What you see | Likely cause | Check |
+|---|---|---|
+| Ray tracing silently off | Wine's 2013 `d3dcompiler_47.dll` is in place | run `bash linux/setup.sh` |
+| Prompts show Xbox icons, not keys | keyboard and mouse is off | `F10` → Controls → set Prompts to `keyboard` |
+| Frame rate far below the table | frame generation on at 1440p | turn it off; it is a net loss at 1440p |
+| Game asserts or aborts at start | a resolution below 1440p | set output back to 1440p in the Graphics tab |
+| Controller not detected | no `SDL3.dll` is shipped | use keyboard and mouse for now |
+
 ---
 
 ## Running it
 
-There are two ways in: the graphical launcher, or the scripts directly.
-
-### With the launcher (recommended)
-
-1. Open the launcher. See `launcher/README.md` for how to install it.
-2. **System tab** → point it at your game folder. The launcher checks the folder
-   really contains the game and remembers it.
-3. **Pre-Requirements tab** → press **Check**, then **Install missing** if
-   anything is red. Read the review panel — it lists what will be installed
-   before anything runs.
-4. **Graphics tab** → pick the preset for your card's VRAM.
-5. Press **Play**.
-
-### Without the launcher
-
-```bash
-bash linux/setup.sh                                              # once
-bash linux/run.sh --no-tail "/path/to/your/game/game_scarlett_master.exe"
-```
-
-The launcher only writes `~/.config/nocx/linux.env`, so everything it does can
-be done by hand in that file.
-
-The first start compiles shaders once and shows a progress bar. Later starts use
-the cache and are much faster.
+Install and launch are covered in **Install in five steps** above. This section
+is what you need once the game is running.
 
 ### Skipping the intro
 
@@ -161,6 +285,35 @@ with no save file, because the title decides that itself.
 | `F3` | Toggle the performance panel |
 | `Shift`+`2` | Copy the current frame to the clipboard |
 | `Alt`+`M` | Release mouse capture without opening the menu |
+| `F8` | Cycle vehicle camera auto-center |
+| `F11` | Lock / unlock the mouse |
+| `[` and `]` | Mouse sensitivity down / up, live |
+
+### Button prompts
+
+The game normally draws Xbox controller icons. With keyboard and mouse on, the
+layer redraws them as the keys you are actually bound to — `Tab`, `Q`, `Space`,
+`Ctrl` and so on — each in a grey key cap with a dark outline.
+
+It follows your own bindings. Rebind a control in `F10` → Controls and the
+prompt for it changes to match. It also follows your keyboard layout: on AZERTY
+the prompt for forward reads `Z`, the key you press, not `W`.
+
+Three ways to control it:
+
+| Where | Setting | Effect |
+|---|---|---|
+| `bindings.ini` | `Prompts = auto` | key caps when keyboard and mouse is on (the default) |
+| `bindings.ini` | `Prompts = keyboard` | key caps always |
+| `bindings.ini` | `Prompts = xbox` | Xbox icons always |
+| environment | `NOCX_PROMPTS=playstation` | PlayStation symbols |
+
+`NOCX_PROMPTS` wins over `bindings.ini`. Set it to `keys` to force key caps, or
+`xbox` to force the stock icons.
+
+Prompts are drawn once at startup, so a rebind made in `F10` → Controls shows on
+the next prompt the game draws. The title's own animated prompts keep their
+pictures; only still icons are redrawn.
 
 ---
 

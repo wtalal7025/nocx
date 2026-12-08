@@ -111,7 +111,19 @@ fi
 if [[ "${#missing_tools[@]}" -gt 0 ]]; then
   nocx_reexec_in_nix "$REPO_ROOT" "$SCRIPT_PATH" "${ORIG_ARGS[@]}" || true
   printf 'error: missing required runtime tool(s): %s\n' "${missing_tools[*]}" >&2
-  printf 'Install them with your package manager or run: nix develop "path:%s"\n' "$REPO_ROOT" >&2
+  printf 'Install them with your package manager, then run this again.\n' >&2
+  # Name the packages for the distribution this is running on, so that a
+  # player does not have to know which one they have.
+  if command -v apt-get >/dev/null 2>&1; then
+    printf '  Debian / Ubuntu / PikaOS: sudo apt install umu-launcher winetricks\n' >&2
+  elif command -v dnf >/dev/null 2>&1; then
+    printf '  Fedora / RHEL: sudo dnf install umu-launcher winetricks\n' >&2
+  elif command -v pacman >/dev/null 2>&1; then
+    printf '  Arch / Manjaro: sudo pacman -S umu-launcher winetricks\n' >&2
+  elif command -v zypper >/dev/null 2>&1; then
+    printf '  openSUSE: sudo zypper install umu-launcher winetricks\n' >&2
+  fi
+  printf 'See the "What you need before playing" table in README.md.\n' >&2
   exit 1
 fi
 

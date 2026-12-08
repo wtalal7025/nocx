@@ -758,6 +758,9 @@ pub(crate) fn playstation(
             // What each redrawn icon was made of, once (the title reads the movie once): a
             // shape drawn in a colour that does not suit it is found from here.
             let colour = |shape: Option<&u16>| shape.and_then(|&shape| look(&movie, shape)).map(|(_, rgba)| rgba);
+            // `tracing` is a Windows-only dependency of this crate, and the
+            // title this module serves is a Windows one.
+            #[cfg(windows)]
             tracing::info!(
                 icon = number,
                 ?redraw,
@@ -766,6 +769,8 @@ pub(crate) fn playstation(
                 front = ?colour(shapes.last()),
                 "prompts: PlayStation icon"
             );
+            #[cfg(not(windows))]
+            let _ = colour;
             redrawn(&movie, redraw, shapes, &glyphs, stick_disc)
         })
         .flatten()

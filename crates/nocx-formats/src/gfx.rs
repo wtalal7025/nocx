@@ -33,6 +33,7 @@ const PLACE_CLIPS: u8 = 0x40;
 /// Style change flags of a shape record.
 const MOVE_TO: u32 = 0b00001;
 const FILL_STYLE_0: u32 = 0b00010;
+const LINE_STYLE: u32 = 0b01000;
 /// The bytes of a movie's header: `GFX`, a version and the movie's length.
 pub const HEADER_BYTES: usize = 8;
 /// The widest signed field a shape's bounds or a move can have, bits.
@@ -490,21 +491,53 @@ fn delta(from: Point, to: Point) -> Option<[i32; 2]> {
     Some([to.x.checked_sub(from.x)?, to.y.checked_sub(from.y)?])
 }
 
+/// The outline a shape's edges are stroked with: `None` for no line at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outline {
+    /// The stroke's width in twips.
+    pub width: i32,
+    /// The stroke's colour.
+    pub rgba: [u8; 4],
+}
+
 /// A `DefineShape3` body: `contours` filled with one solid colour, holes
 /// running the other way to the outer contours. Every edge carries the
-/// colour as fill style 0. `None` when a contour does not end where it
+/// colour as fill style 0. With an [`Outline`], every edge is also stroked
+/// with it as line style 0. `None` when a contour does not end where it
 /// starts, or a coordinate does not fit the record's fields.
 #[must_use]
 pub fn shape(id: u16, rgba: [u8; 4], contours: &[Contour]) -> Option<ShapeBody> {
+    outlined(id, rgba, contours, None)
+}
+
+/// [`shape`] with its edges also stroked by `outline`.
+///
+/// The stroke is centred on the contour, so it reaches `width / 2` beyond the
+/// shape's bounds on every side. The bounds are grown to hold it, as the
+/// reader that culls by bounds expects.
+#[must_use]
+pub fn outlined(
+    id: u16,
+    rgba: [u8; 4],
+    contours: &[Contour],
+    outline: Option<Outline>,
+) -> Option<ShapeBody> {
     if !contours.iter().all(Contour::closed) {
         return None;
     }
+    if let Some(stroke) = outline
+        && stroke.width <= 0
+    {
+        return None;
+    }
+    // A stroke is centred on its edge, so the bounds grow by half its width.
+    let reach = outline.map_or(0, |stroke| stroke.width / 2);
     let points = || contours.iter().flat_map(Contour::points);
     let bounds = [
-        points().map(|p| p.x).min().unwrap_or(0),
-        points().map(|p| p.x).max().unwrap_or(0),
-        points().map(|p| p.y).min().unwrap_or(0),
-        points().map(|p| p.y).max().unwrap_or(0),
+        points().map(|p| p.x).min().unwrap_or(0).saturating_sub(reach),
+        points().map(|p| p.x).max().unwrap_or(0).saturating_add(reach),
+        points().map(|p| p.y).min().unwrap_or(0).saturating_sub(reach),
+        points().map(|p| p.y).max().unwrap_or(0).saturating_add(reach),
     ];
     let mut bits = Bits {
         bytes: id.to_le_bytes().to_vec(),
@@ -518,29 +551,46 @@ pub fn shape(id: u16, rgba: [u8; 4], contours: &[Contour]) -> Option<ShapeBody> 
     for value in bounds {
         bits.signed(value, count);
     }
-    // Byte-aligned from here: one solid fill style, no line styles, then
-    // one fill-index bit and no line-index bits.
+    // Byte-aligned from here: the fill styles, then the line styles, then
+    // the field widths of the two style indices.
     bits.free = 0;
+    // One fill style, solid: a type of 0 and its RGBA.
     bits.bytes.extend([1, 0]);
     bits.bytes.extend(rgba);
-    bits.bytes.extend([0, 0x10]);
+    // Then the line styles: none, or one solid stroke of a width in twips
+    // and its RGBA (a `DefineShape3` line style is a `u16` and four bytes).
+    match outline {
+        Some(stroke) => {
+            bits.bytes.push(1);
+            bits.bytes.extend(u16::try_from(stroke.width).ok()?.to_le_bytes());
+            bits.bytes.extend(stroke.rgba);
+        }
+        None => bits.bytes.push(0),
+    }
+    // One fill-index bit and one line-index bit when there is a line style.
+    bits.bytes.push(if outline.is_some() { 0x11 } else { 0x10 });
     for (index, contour) in contours.iter().enumerate() {
         let first = index == 0;
         bits.put(0, 1);
-        bits.put(
-            if first {
-                FILL_STYLE_0 | MOVE_TO
-            } else {
-                MOVE_TO
-            },
-            5,
-        );
+        let mut flags = MOVE_TO;
+        if first {
+            flags |= FILL_STYLE_0;
+            if outline.is_some() {
+                flags |= LINE_STYLE;
+            }
+        }
+        bits.put(flags, 5);
         let count = field_bits(&[contour.start.x, contour.start.y]);
         bits.put(count, 5);
         bits.signed(contour.start.x, count);
         bits.signed(contour.start.y, count);
         if first {
+            // The fill index (fill 0), then the line index (line 0) only
+            // when there is a line style to index.
             bits.put(1, 1);
+            if outline.is_some() {
+                bits.put(1, 1);
+            }
         }
         let mut at = contour.start;
         for edge in &contour.edges {
@@ -590,8 +640,8 @@ mod tests {
 
     use super::{
         Change, Contour, DEFINE_SHAPE_3, DEFINE_SPRITE, Depth, END, Edge, Movie, PLACE_OBJECT_2,
-        PLACE_OBJECT_3, Placement, Point, REMOVE_OBJECT_2, SHOW_FRAME, SYMBOL_CLASS, ShapeBody,
-        Sprite, Tag, names_movie, shape, tags,
+        PLACE_OBJECT_3, Outline, Placement, Point, REMOVE_OBJECT_2, SHOW_FRAME, SYMBOL_CLASS,
+        ShapeBody, Sprite, Tag, names_movie, outlined, shape, tags,
     };
 
     fn tag(code: u16, body: &[u8]) -> Vec<u8> {
@@ -963,6 +1013,145 @@ mod tests {
         // Bounds of 6-bit fields take 4 bytes, of 7-bit fields 5.
         assert_eq!(record_flags(&triangle, 4), [0b00011]);
         assert_eq!(record_flags(&ring, 5), [0b00011, 0b00001]);
+    }
+
+    #[test]
+    fn an_outlined_shape_carries_its_stroke_and_grows_its_bounds() {
+        // A square from 50 to 1230, stroked 30 twips wide: the stroke is
+        // centred on the edge and so reaches 15 twips further on each side.
+        let cap = lines(
+            point(50, 50),
+            &[
+                point(1230, 50),
+                point(1230, 1230),
+                point(50, 1230),
+                point(50, 50),
+            ],
+        );
+        let stroke = Outline {
+            width: 30,
+            rgba: [0, 0, 0, 0xFF],
+        };
+
+        let body =
+            outlined(9, [0xED, 0xEE, 0xF0, 0xFF], std::slice::from_ref(&cap), Some(stroke)).unwrap();
+
+        // Read the record apart from the writer, bit by bit: the bounds, the
+        // fill styles, the line styles, then the index field widths.
+        struct Bits<'a> {
+            bytes: &'a [u8],
+            at: usize,
+        }
+        impl Bits<'_> {
+            fn take(&mut self, count: u32) -> u32 {
+                let mut value = 0u32;
+                for _ in 0..count {
+                    value = (value << 1)
+                        | u32::from((self.bytes[self.at / 8] >> (7 - self.at % 8)) & 1);
+                    self.at += 1;
+                }
+                value
+            }
+            fn signed(&mut self, count: u32) -> i32 {
+                if count == 0 {
+                    return 0;
+                }
+                let value = self.take(count);
+                let unused = 32 - count;
+                ((value << unused).cast_signed()) >> unused
+            }
+        }
+        let mut bits = Bits {
+            bytes: &body.bytes,
+            at: 16, // after the two-byte id
+        };
+        let width = bits.take(5);
+        let (x_min, x_max, y_min, y_max) = (
+            bits.signed(width),
+            bits.signed(width),
+            bits.signed(width),
+            bits.signed(width),
+        );
+        // The stroke reaches half its width past the contour on every side.
+        assert_eq!([x_min, x_max, y_min, y_max], [35, 1245, 35, 1245]);
+
+        // Byte-aligned: the fill styles.
+        bits.at = bits.at.div_ceil(8) * 8;
+        assert_eq!(bits.take(8), 1, "one fill style");
+        assert_eq!(bits.take(8), 0, "a solid fill");
+        let mut fill = [0u8; 4];
+        for byte in &mut fill {
+            *byte = bits.take(8) as u8;
+        }
+        assert_eq!(fill, [0xED, 0xEE, 0xF0, 0xFF]);
+
+        // Then the line styles: one, a width in twips and its RGBA. The
+        // styles are byte-aligned, so the width is two bytes, little-endian.
+        assert_eq!(bits.take(8), 1, "one line style");
+        let (low, high) = (bits.take(8), bits.take(8));
+        assert_eq!(u16::from(low as u8) | u16::from(high as u8) << 8, 30);
+        let mut line = [0u8; 4];
+        for byte in &mut line {
+            *byte = bits.take(8) as u8;
+        }
+        assert_eq!(line, [0, 0, 0, 0xFF]);
+
+        // Then the index field widths: one fill index and one line index.
+        assert_eq!(bits.take(4), 1, "one fill-index bit");
+        assert_eq!(bits.take(4), 1, "one line-index bit");
+    }
+
+    #[test]
+    fn a_shape_without_an_outline_is_what_it_was() {
+        // The no-outline path must stay byte-identical to `shape`, so that
+        // every icon drawn without a stroke is unchanged.
+        let cap = lines(
+            point(0, 0),
+            &[point(0, 20), point(20, 0), point(0, 0)],
+        );
+
+        let plain = shape(1, [0; 4], std::slice::from_ref(&cap)).unwrap();
+        let same = outlined(1, [0; 4], &[cap], None).unwrap();
+
+        assert_eq!(plain, same);
+    }
+
+    #[test]
+    fn an_outline_of_no_width_is_refused() {
+        let cap = lines(point(0, 0), &[point(0, 20), point(20, 0), point(0, 0)]);
+        let nothing = Outline {
+            width: 0,
+            rgba: [0; 4],
+        };
+
+        assert!(outlined(1, [0; 4], &[cap], Some(nothing)).is_none());
+    }
+
+    #[test]
+    fn an_outlined_shape_reads_back_with_its_fill() {
+        // The movie's own reader must still find the fill and the bounds of
+        // an outlined shape, as it culls and draws by them.
+        let cap = lines(
+            point(50, 50),
+            &[
+                point(1230, 50),
+                point(1230, 1230),
+                point(50, 1230),
+                point(50, 50),
+            ],
+        );
+        let stroke = Outline {
+            width: 30,
+            rgba: [0, 0, 0, 0xFF],
+        };
+        let body = outlined(5, [0xED, 0xEE, 0xF0, 0xFF], &[cap], Some(stroke)).unwrap();
+
+        let movie = movie(&[long_tag(DEFINE_SHAPE_3, &body.bytes), tag(END, &[])]);
+        let parsed = Movie::parse(&movie).unwrap();
+
+        let look = parsed.shape_look(5).expect("the outlined shape is read");
+        assert_eq!(look.rgba, Some([0xED, 0xEE, 0xF0, 0xFF]));
+        assert_eq!([look.low.x, look.high.x, look.low.y, look.high.y], [35, 1245, 35, 1245]);
     }
 
     #[test]
