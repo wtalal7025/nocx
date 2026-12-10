@@ -29,11 +29,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import statistics
 import sys
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# `frame time histogram (1 ms bins, ms:frames): 25:12 26:40 ...`, one per
+# window beside the intervals line; the last bin holds 250 ms and over.
+HISTOGRAM = re.compile(r"frame time histogram \(1 ms bins, ms:frames\): (?P<bins>[0-9: ]*)")
 
 # `times between presents over 115 frames: shortest 0.3 ms, median 16.6,
 #  95th percentile 19.9, 99th 313.8, longest 3135.6; change ...`
@@ -141,11 +145,26 @@ def parse(path: str) -> list[dict]:
     log, so a sample is built by carrying the most recent value of each
     field forward until the next window replaces it.
     """
+    if os.path.isdir(path):
+        # A measurement set: its runs in order, as one log.
+        samples = []
+        for name in sorted(n for n in os.listdir(path) if re.fullmatch(r"run\d+\.log", n)):
+            samples.extend(parse(os.path.join(path, name)))
+        return samples
     samples: list[dict] = []
     current: dict = {}
     with open(path, "r", errors="replace") as handle:
         for raw in handle:
             line = ANSI.sub("", raw)
+            if " frame time histogram " in line:
+                match = HISTOGRAM.search(line)
+                if match:
+                    bins = {}
+                    for pair in match.group("bins").split():
+                        ms, _, count = pair.partition(":")
+                        bins[int(ms)] = bins.get(int(ms), 0) + int(count)
+                    current["hist"] = bins
+                continue
             if " times between presents over " in line:
                 match = INTERVALS.search(line)
                 if match:
@@ -205,6 +224,38 @@ def lows_fps(samples: list[dict]) -> float | None:
     return statistics.median(per_sample) if per_sample else None
 
 
+def pooled_lows(samples: list[dict]) -> dict:
+    """1% and 0.1% lows over every frame of `samples`, from their pooled
+    1 ms histograms: the fps of the frame time that 99% (99.9%) of frames
+    beat. Also the share of frames of 34 ms or more, i.e. under 30 fps.
+    Empty when the log has no histogram lines (builds before it)."""
+    pooled: dict[int, int] = {}
+    for s in samples:
+        for ms, count in s.get("hist", {}).items():
+            pooled[ms] = pooled.get(ms, 0) + count
+    total = sum(pooled.values())
+    if total == 0:
+        return {}
+
+    def at(share: float) -> float:
+        # Nearest-rank over the bins; a bin's frames sit at its middle.
+        rank = share * (total - 1)
+        seen = 0
+        for ms in sorted(pooled):
+            seen += pooled[ms]
+            if seen > rank:
+                return ms + 0.5
+        return max(pooled) + 0.5
+
+    slow = sum(c for ms, c in pooled.items() if ms >= 34)
+    return {
+        "frames": total,
+        "lows_1pct_fps": 1000.0 / at(0.99),
+        "lows_01pct_fps": 1000.0 / at(0.999),
+        "under_30fps_pct": 100.0 * slow / total,
+    }
+
+
 def summarize(samples: list[dict]) -> dict:
     if not samples:
         return {"n": 0}
@@ -232,6 +283,7 @@ def summarize(samples: list[dict]) -> dict:
         if any("gpu" in s for s in samples)
         else None,
     }
+    out.update(pooled_lows(samples))
     busy = [s["busy"] for s in samples if "busy" in s]
     out["card_busy_pct_median"] = statistics.median(busy) if busy else None
     buckets = {}
@@ -264,6 +316,10 @@ def print_summary(label: str, summary: dict) -> None:
           f"  min {fmt(summary['fps_min'], 1)}  max {fmt(summary['fps_max'], 1)}")
     print(f"  5% lows {fmt(summary['lows_5pct_fps'], 1)} fps"
           f"  (frame p95 {fmt(summary['frame_p95_ms'], 1)} ms, p99 {fmt(summary['frame_p99_ms'], 1)} ms)")
+    if summary.get("frames"):
+        print(f"  pooled over {summary['frames']} frames: 1% lows {fmt(summary['lows_1pct_fps'], 1)} fps,"
+              f" 0.1% lows {fmt(summary['lows_01pct_fps'], 1)} fps,"
+              f" {fmt(summary['under_30fps_pct'], 2)}% of frames under 30 fps")
     print(f"  ms/frame median {fmt(summary['ms_median'], 1)}  cpu preparing {fmt(summary['cpu_median_ms'], 1)}"
           f"  'ms on the GPU' {fmt(summary['gpu_ms_median'], 1)}"
           f"  card busy {fmt(summary['card_busy_pct_median'], 0, '%')}")
@@ -297,6 +353,9 @@ def compare(a: list[dict], b: list[dict], label_a: str, label_b: str) -> None:
     rows = [
         ("fps median", sa["fps_median"], sb["fps_median"], 1, ""),
         ("5% lows fps", sa["lows_5pct_fps"], sb["lows_5pct_fps"], 1, ""),
+        ("1% lows fps", sa.get("lows_1pct_fps"), sb.get("lows_1pct_fps"), 1, ""),
+        ("0.1% lows fps", sa.get("lows_01pct_fps"), sb.get("lows_01pct_fps"), 1, ""),
+        ("slow frames %", sa.get("under_30fps_pct"), sb.get("under_30fps_pct"), 2, ""),
         ("ms/frame", sa["ms_median"], sb["ms_median"], 1, " ms"),
         ("cpu preparing", sa["cpu_median_ms"], sb["cpu_median_ms"], 1, " ms"),
         ("frame p95", sa["frame_p95_ms"], sb["frame_p95_ms"], 1, " ms"),
@@ -321,6 +380,8 @@ def compare(a: list[dict], b: list[dict], label_a: str, label_b: str) -> None:
         delta = vb - va
         # For ms, lower is better; for fps, higher is better.
         better = delta > 0 if "fps" in name else delta < 0
+        if name.startswith("slow frames"):
+            better = delta < 0
         if abs(delta) < 1e-9:
             verdict = "same"
         else:

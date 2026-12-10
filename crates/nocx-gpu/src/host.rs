@@ -13193,6 +13193,34 @@ impl Plots {
     }
 }
 
+/// The last bin of [`histogram_bins`]: every interval of this many ms or
+/// more counts in it.
+const HISTOGRAM_TOP_MS: u32 = 250;
+
+/// `sorted` (intervals in µs, ascending) as `ms:count` pairs of the
+/// non-empty 1 ms bins, so a run's windows can be pooled into its 1% and
+/// 0.1% lows, which per-window percentiles cannot be combined into.
+fn histogram_bins(sorted: &[u32]) -> String {
+    let mut out = String::new();
+    let mut bin = u32::MAX;
+    let mut count = 0u32;
+    for &us in sorted {
+        let ms = (us / 1000).min(HISTOGRAM_TOP_MS);
+        if ms != bin {
+            if count > 0 {
+                out.push_str(&format!("{bin}:{count} "));
+            }
+            bin = ms;
+            count = 0;
+        }
+        count += 1;
+    }
+    if count > 0 {
+        out.push_str(&format!("{bin}:{count}"));
+    }
+    out.trim_end().to_owned()
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -13257,6 +13285,7 @@ impl Meter {
                 at(&steps, 0.95),
                 at(&steps, 1.0),
             );
+            tracing::info!("frame time histogram (1 ms bins, ms:frames): {}", histogram_bins(&times));
         }
         times.clear();
         self.intervals = times;
