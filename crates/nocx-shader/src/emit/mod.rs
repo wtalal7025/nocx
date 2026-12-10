@@ -251,7 +251,8 @@ pub fn join_edges() -> bool {
 /// - with the passes, bits that are not passes, each off unless given:
 ///   [`OPT_NATIVE_F16`] (128), [`OPT_PLAIN_LEGACY_MUL`] (256),
 ///   [`OPT_SCRUBBED_LEGACY_MUL`] (512), [`OPT_MINMAX_CONST`] (1024),
-///   [`OPT_PLAIN_MINMAX`] (2048), [`OPT_MINMAX_EQUAL`] (4096). `0xff`: every
+///   [`OPT_PLAIN_MINMAX`] (2048), [`OPT_MINMAX_EQUAL`] (4096),
+///   [`OPT_MED3_CONST`] (262144), [`OPT_NATIVE_FRACT`] (524288). `0xff`: every
 ///   pass and native 16-bit
 ///   rounding.
 ///
@@ -261,11 +262,13 @@ pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let asked = *PASSES.get_or_init(|| parse_shader_opt(std::env::var("NOCX_SHADER_OPT").ok().as_deref()));
     // A host device without native 16-bit operations: the rounding on the bits.
-    if HOST_NATIVE_16BIT.load(std::sync::atomic::Ordering::Relaxed) == NO {
+    let asked = if HOST_NATIVE_16BIT.load(std::sync::atomic::Ordering::Relaxed) == NO {
         asked & !OPT_NATIVE_F16
     } else {
         asked
-    }
+    };
+    // Only AMD's compiler is known to make Frc a fract that never reaches 1.0.
+    if lower::host_is_amd() { asked } else { asked & !OPT_NATIVE_FRACT }
 }
 
 /// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]): the console's 16-bit float results
@@ -363,6 +366,23 @@ pub(crate) fn f16_rne() -> bool {
 /// the sign bit, as the console's do.
 pub const OPT_F16_OPS: u32 = 65536;
 
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]): the console's median of three
+/// (`v_med3_f32`) where two of its sources are constants in order (neither a
+/// NaN, not equal) as FMax with the lower one, then FMin with the higher,
+/// without the NaN tests and select of its general form: a NaN source gives the
+/// lower constant there as on the console (the host's maximum skips the NaN).
+/// Differs only in the sign of a zero result where a constant is a zero and the
+/// other source a zero of the other sign. From MiniXS 2.1.1 `LARP_RDNA_FLOAT`
+/// (`wizard369op/wizardslop` `6218545`, GPL-3.0-or-later).
+pub const OPT_MED3_CONST: u32 = 262_144;
+
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]), on an AMD host only: the
+/// console's 32-bit fract (`v_fract_f32`) as the host's Frc alone, without the
+/// clamp below 1.0. The host's compiler makes Frc the same `v_fract_f32`, which
+/// never reaches 1.0; other hosts' may, so the bit is dropped off AMD. The
+/// 16-bit fract keeps its clamp. From MiniXS 2.1.1 `LARP_RDNA_FLOAT`.
+pub const OPT_NATIVE_FRACT: u32 = 524_288;
+
 /// Whether f16 add, subtract and multiply are native `half` operations
 /// ([`OPT_F16_OPS`]).
 pub(crate) fn f16_ops() -> bool {
@@ -397,7 +417,9 @@ const OPT_EXTRA: u32 =
         | OPT_MINMAX_EQUAL
         | OPT_F16_WIDEN
         | OPT_F16_RNE
-        | OPT_F16_OPS;
+        | OPT_F16_OPS
+        | OPT_MED3_CONST
+        | OPT_NATIVE_FRACT;
 
 /// Whether the host device runs native 16-bit operations: not told (the
 /// offline translator: taken as yes), yes, no.
