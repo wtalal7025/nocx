@@ -930,12 +930,162 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 fn preload() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("NOCX_PRELOAD").is_none_or(|v| v != "0");
+        let on = std::env::var("NOCX_PRELOAD").ok().is_none_or(|v| v.trim() != "0");
         if !on {
             tracing::info!("pipelines: none made ahead (NOCX_PRELOAD=0); each made at its first draw");
         }
         on
     })
+}
+
+/// What `NOCX_PRELOAD` asks for ([`preload_mode`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreloadMode {
+    /// A normal run.
+    Off,
+    /// `exit`: make the pipelines the list of earlier runs names, write
+    /// their blobs, and leave before any input ([`preload_done`]); the
+    /// launcher's Prepare.
+    Exit,
+    /// `play`: the same preload while the title holds at its menu, with its
+    /// progress file; when the hold ends the file says `done` once and the
+    /// title goes on as a normal run.
+    Play,
+}
+
+/// `NOCX_PRELOAD`'s value as a [`PreloadMode`], case and whitespace ignored.
+/// Anything else (unset, `1`, `0`) is [`PreloadMode::Off`].
+fn preload_mode(value: Option<&str>) -> PreloadMode {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("exit") => PreloadMode::Exit,
+        Some("play") => PreloadMode::Play,
+        _ => PreloadMode::Off,
+    }
+}
+
+/// This run's [`PreloadMode`], read once.
+fn preload_mode_now() -> PreloadMode {
+    static MODE: OnceLock<PreloadMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = preload_mode(std::env::var("NOCX_PRELOAD").ok().as_deref());
+        if mode != PreloadMode::Off {
+            tracing::info!(?mode, "pipelines: a preload run (NOCX_PRELOAD), its progress in {PRELOAD_PROGRESS_FILE}");
+        }
+        mode
+    })
+}
+
+/// Set once a `play` preload's hold has ended: from then on a normal run.
+static PRELOAD_OVER: AtomicBool = AtomicBool::new(false);
+
+/// Whether the preload part of the run is still going.
+fn preload_ongoing() -> bool {
+    preload_mode_now() != PreloadMode::Off && !PRELOAD_OVER.load(Ordering::Relaxed)
+}
+
+/// The hold has ended ([`progress`]): a preload run says `done` and, for
+/// [`PreloadMode::Exit`], leaves once its blobs are written.
+fn hold_over(made: u64, compiled: u64, loaded: u64) {
+    match preload_mode_now() {
+        PreloadMode::Off => {}
+        PreloadMode::Play => {
+            if !PRELOAD_OVER.swap(true, Ordering::Relaxed) {
+                write_preload_progress(&PreloadProgress::now("done", made, made, compiled, loaded));
+                tracing::info!(made, "pipelines: preload done, the title plays on");
+            }
+        }
+        PreloadMode::Exit => preload_done(made, compiled, loaded),
+    }
+}
+
+/// `NOCX_PRELOAD=exit`'s end: the list and the blobs on disk (at most
+/// `NOCX_PRELOAD_FLUSH_S`, default 120 s, for the writer), `done`, exit 0.
+fn preload_done(made: u64, compiled: u64, loaded: u64) {
+    super::blobs::save_created();
+    let limit = Duration::from_secs(
+        std::env::var("NOCX_PRELOAD_FLUSH_S").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(120),
+    );
+    let began = Instant::now();
+    let mut written: Option<Instant> = None;
+    // (With a fixed wait of 10 s one of VictoryArch's runs left 5,722 of
+    // 74,632 blobs unwritten.)
+    while !(began.elapsed() >= limit || (super::blobs::queued_writes() == 0 && began.elapsed() >= Duration::from_secs(1))) {
+        if written.is_none_or(|t| t.elapsed() >= PRELOAD_PROGRESS_EVERY) {
+            written = Some(Instant::now());
+            write_preload_progress(&PreloadProgress::now("flushing", made, made, compiled, loaded));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let not_written = super::blobs::queued_writes();
+    write_preload_progress(&PreloadProgress::now("done", made, made, compiled, loaded));
+    tracing::info!(made, blobs_not_written = not_written, "pipelines: preload done, leaving");
+    std::process::exit(0);
+}
+
+/// When the progress thread began: a preload's `elapsed_ms` counts from it.
+static PROGRESS_BEGAN: OnceLock<Instant> = OnceLock::new();
+
+/// How often a preload run rewrites [`PRELOAD_PROGRESS_FILE`].
+const PRELOAD_PROGRESS_EVERY: Duration = Duration::from_secs(1);
+
+/// The file in the pipeline folder ([`super::blobs::dir`]) a preload run
+/// keeps its progress in, for the launcher: `key=value` lines
+/// ([`PreloadProgress::text`]), written whole to a `.tmp` and renamed over
+/// it, so a reader never sees half of one. The format is VictoryArch's
+/// (`version=1`), so either launcher reads it.
+const PRELOAD_PROGRESS_FILE: &str = "preload-progress.txt";
+
+/// A preload run's progress as [`PRELOAD_PROGRESS_FILE`] holds it.
+#[derive(Debug, PartialEq, Eq)]
+struct PreloadProgress {
+    /// `compiling`, `loading` (most from their blobs), `flushing` (all
+    /// made, the blob writer finishes) or `done`.
+    state: &'static str,
+    /// Made of the batch so far, and the batch's size (grows while the
+    /// title creates more).
+    made: u64,
+    of: u64,
+    /// Of those made: compiled by the driver, and created from a blob.
+    compiled: u64,
+    loaded: u64,
+    /// Blobs still to be written.
+    blobs_queued: u64,
+    elapsed_ms: u64,
+}
+
+impl PreloadProgress {
+    fn now(state: &'static str, made: u64, of: u64, compiled: u64, loaded: u64) -> Self {
+        let elapsed = PROGRESS_BEGAN.get().map_or(Duration::ZERO, Instant::elapsed);
+        PreloadProgress {
+            state,
+            made,
+            of,
+            compiled,
+            loaded,
+            blobs_queued: super::blobs::queued_writes(),
+            elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    fn text(&self) -> String {
+        format!(
+            "version=1\nstate={}\nmade={}\nof={}\ncompiled={}\nloaded={}\nblobs_queued={}\nelapsed_ms={}\n",
+            self.state, self.made, self.of, self.compiled, self.loaded, self.blobs_queued, self.elapsed_ms
+        )
+    }
+}
+
+/// Writes `p` to [`PRELOAD_PROGRESS_FILE`]; a failed write is told once.
+fn write_preload_progress(p: &PreloadProgress) {
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    let Some(dir) = super::blobs::dir() else { return };
+    let path = dir.join(PRELOAD_PROGRESS_FILE);
+    let tmp = dir.join(format!("{PRELOAD_PROGRESS_FILE}.tmp"));
+    if let Err(e) = std::fs::write(&tmp, p.text()).and_then(|()| std::fs::rename(&tmp, &path))
+        && !TOLD.swap(true, Ordering::Relaxed)
+    {
+        tracing::warn!(error = %e, path = %path.display(), "pipelines: preload progress not written");
+    }
 }
 
 fn listed() {
@@ -1116,15 +1266,26 @@ fn progress() {
     let spawned = std::thread::Builder::new().name("nocx-pipelines-progress".into()).spawn(|| {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
+        let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
+        let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
         let mut shown: Option<(u64, u64)> = None;
         let mut stuck = (FINISHED.load(Ordering::Relaxed), Instant::now());
+        let _ = PROGRESS_BEGAN.set(Instant::now());
+        let mut progress_written: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_millis(250));
             let waiting = WAITING.load(Ordering::Relaxed);
             let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
             let of = made + waiting;
+            let compiled = super::blobs::MADE.load(Ordering::Relaxed).saturating_sub(batch_made_from);
+            let loaded = super::blobs::LOADED.load(Ordering::Relaxed).saturating_sub(batch_loaded_from);
             let hold = HOLD.load(Ordering::Relaxed);
+            if preload_ongoing() && progress_written.is_none_or(|t| t.elapsed() >= PRELOAD_PROGRESS_EVERY) {
+                progress_written = Some(Instant::now());
+                let state = if loaded > 0 && loaded >= compiled { "loading" } else { "compiling" };
+                write_preload_progress(&PreloadProgress::now(state, made, of, compiled, loaded));
+            }
             // Stuck on a last few the driver takes minutes over: the hold ends after 60 s without one finished.
             let finished_now = FINISHED.load(Ordering::Relaxed);
             if finished_now != stuck.0 {
@@ -1132,15 +1293,19 @@ fn progress() {
             } else if hold && waiting > 0 && LISTED_QUEUED.load(Ordering::Relaxed) && stuck.1.elapsed() > Duration::from_secs(60) {
                 HOLD.store(false, Ordering::Relaxed);
                 tracing::warn!(left = waiting, "pipelines: none finished for 60 s; the title gets its input, the last few are made later");
+                hold_over(made, compiled, loaded);
             }
             if waiting == 0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     HOLD.store(false, Ordering::Relaxed);
                     tracing::info!(made, "pipelines: every queued one is made, the title gets its input");
+                    hold_over(made, compiled, loaded);
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
+                    batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
+                    batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
                     if shown.take().is_some() {
                         crate::overlay::hide_top();
                     }
@@ -1361,7 +1526,11 @@ fn next() -> Arc<Pending> {
 /// translation on the same threads, 2.06 times): 8 / 1.24 = 6.5 and
 /// 24 / 2.06 = 11.7 compiles' worth at once. Offline, 32 threads made the
 /// 83,579 listed pipelines anew in 253 s.
-fn worker_count() -> usize {
+///
+/// More while the title is held at its menu ([`held_workers_for`]) and in
+/// a preload run ([`preloading`]): the second count, of which those past
+/// the first leave when the hold ends (after VictoryArch VA-1.1.4).
+fn worker_count() -> (usize, usize) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let default_workers = if logical <= 12 {
         (logical / 2).clamp(2, 6)
@@ -1379,8 +1548,41 @@ fn worker_count() -> usize {
         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)).unwrap_or(default_workers),
         None => default_workers,
     };
-    tracing::info!(workers, "host pipeline workers: started");
-    workers
+    let while_held = if env_val.is_some() { workers } else { held_workers_for(logical, total_ram_gib(), workers) };
+    tracing::info!(workers, while_held, logical, "host pipeline workers: started");
+    (workers, while_held)
+}
+
+/// Installed physical memory in GiB (rounded down), `None` if not known.
+fn total_ram_gib() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: a plain struct of integers, its size set as the call wants.
+    let mut mem = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..unsafe { std::mem::zeroed() } };
+    // SAFETY: `dwLength` holds the struct's size.
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ullTotalPhys > 0).then_some(mem.ullTotalPhys >> 30)
+}
+
+/// How many workers make pipelines while the title is held at its menu or
+/// in a preload run: one for each logical processor, up to 24 and to what
+/// the PC's memory lets (a driver compile takes 400-600 MB; VictoryArch
+/// measured 12 workers at 11.5 GB on a 32 GB PC), never fewer than `steady`.
+fn held_workers_for(logical: usize, ram_gib: Option<u64>, steady: usize) -> usize {
+    // (A PC sold with n GiB reports a little under it: 31 for 32.)
+    let memory_cap = match ram_gib {
+        Some(gb) if gb <= 16 => 4,
+        Some(gb) if gb <= 24 => 6,
+        Some(gb) if gb <= 32 => 12,
+        Some(gb) if gb <= 64 => 16,
+        Some(_) => 24,
+        None => 8,
+    };
+    logical.clamp(2, 24).min(memory_cap).max(steady)
+}
+
+/// Whether workers are raised: while the title is held at its menu, or the
+/// whole of a preload run's hold.
+fn held_now() -> bool {
+    holding_input() || preload_ongoing()
 }
 
 /// Starts the workers ([`worker_count`]) on first use.
@@ -1388,18 +1590,35 @@ fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
-        let workers = worker_count();
-        for i in 0..workers {
+        let (steady, while_held) = worker_count();
+        for i in 0..while_held {
             let spawned = std::thread::Builder::new()
                 .name(format!("nocx-pipelines-{i}"))
-                .spawn(|| {
-                    // Below the title's own threads (loading, recording).
-                    // SAFETY: a plain call on our own thread.
-                    unsafe {
-                        use windows::Win32::System::Threading::*;
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-                    }
+                .spawn(move || {
+                    let mut raised: Option<u8> = None;
                     loop {
+                        // Those only the hold has leave once it is over.
+                        if i >= steady && !held_now() {
+                            WORKERS.fetch_sub(1, Ordering::Relaxed);
+                            return;
+                        }
+                        // Below the title's own threads (loading, recording),
+                        // except while it is held at its menu (below normal)
+                        // or in a preload run, where nobody plays (normal).
+                        let raise = if preload_ongoing() { 2 } else { u8::from(holding_input()) };
+                        if raised != Some(raise) {
+                            raised = Some(raise);
+                            // SAFETY: a plain call on our own thread.
+                            unsafe {
+                                use windows::Win32::System::Threading::*;
+                                let priority = match raise {
+                                    2 => THREAD_PRIORITY_NORMAL,
+                                    1 => THREAD_PRIORITY_BELOW_NORMAL,
+                                    _ => THREAD_PRIORITY_LOWEST,
+                                };
+                                let _ = SetThreadPriority(GetCurrentThread(), priority);
+                            }
+                        }
                         let asked = Instant::now();
                         let p = next();
                         let began = Instant::now();
