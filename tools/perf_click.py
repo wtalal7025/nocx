@@ -101,6 +101,27 @@ def game_window(d: display.Display):
     return window, geometry
 
 
+def move_pointer(d: display.Display, root, x: int, y: int) -> bool:
+    """Put the pointer at (x, y) and say whether it really went there.
+
+    `xtest.fake_input(MotionNotify)` is silently dropped on Xwayland: the
+    pointer stays where it was, the click then lands on whatever is under
+    that stale position, and a run that is supposed to click the picker
+    clicks nothing at all. That is what made 3 of 11 sets sample the menu
+    (11 draws/frame) for the whole window. `warp_pointer` goes through and
+    is verified by reading the pointer back.
+    """
+    xtest.fake_input(d, X.MotionNotify, x=x, y=y)
+    d.sync()
+    now = root.query_pointer()
+    if (now.root_x, now.root_y) == (x, y):
+        return True
+    root.warp_pointer(x, y)
+    d.sync()
+    now = root.query_pointer()
+    return (now.root_x, now.root_y) == (x, y)
+
+
 def click_window_center(d: display.Display, window, geometry) -> tuple[int, int]:
     """Move the pointer to the middle of `window` and left click there."""
     x = max(0, geometry.x) + geometry.width // 2
@@ -110,8 +131,9 @@ def click_window_center(d: display.Display, window, geometry) -> tuple[int, int]
         d.set_input_focus(window, X.RevertToParent, X.CurrentTime)
     except Exception:
         pass
-    xtest.fake_input(d, X.MotionNotify, x=x, y=y)
-    d.sync()
+    if not move_pointer(d, d.screen(0).root, x, y):
+        print(f"perf_click: the pointer would not go to ({x},{y}); click skipped", flush=True)
+        return x, y
     xtest.fake_input(d, X.ButtonPress, 1)
     d.sync()
     time.sleep(0.08)
