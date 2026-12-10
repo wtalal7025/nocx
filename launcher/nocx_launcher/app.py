@@ -11,9 +11,11 @@ two write the same two files, so a change made here is what F10 shows.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import gi
@@ -21,9 +23,9 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import diag, profiles, saves, systeminfo  # noqa: E402
+from . import diag, prepare, profiles, saves, sixm, systeminfo  # noqa: E402
 from .config import EnvFile, IniFile  # noqa: E402
 from .prereq_page import PrereqPage  # noqa: E402
 
@@ -66,6 +68,20 @@ class Launcher(Adw.Application):
         self.saves_title_id: str | None = None
         self.saves_state_row: Adw.ActionRow | None = None
         self.saves_button: Gtk.Button | None = None
+        # Prepare: the card under the pages, the started game, and its timer.
+        self.prepare_button: Gtk.Button | None = None
+        self.prepare_card: Gtk.Box | None = None
+        self.prepare_bar: Gtk.ProgressBar | None = None
+        self.prepare_label: Gtk.Label | None = None
+        self.prepare_actions: Gtk.Box | None = None
+        self.game: subprocess.Popen | None = None
+        self.prepare_ident: str | None = None
+        self.prepare_tracker = prepare.Tracker()
+        self.prepare_began = 0.0
+        self.prepare_changed = 0.0
+        self.prepare_seen: str | None = None
+        self.prepare_then_play = False
+        self.sixm_row: Adw.SwitchRow | None = None
         self.connect("activate", self.on_activate)
 
     # --- window ------------------------------------------------------------
@@ -79,7 +95,15 @@ class Launcher(Adw.Application):
             window = existing[0]
             window.present()
             return
+        css = Gtk.CssProvider()
+        css.load_from_path(str(Path(__file__).with_name("style.css")))
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        # The sky behind the card is dark in either system theme.
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         window = Adw.ApplicationWindow(application=self)
+        window.add_css_class("nocx")
         window.set_title("Nocx")
         window.set_default_size(1080, 760)
         window.set_content(self.build(window))
@@ -93,43 +117,87 @@ class Launcher(Adw.Application):
         toolbar.add_top_bar(header)
 
         stack = Adw.ViewStack()
-        stack.add_titled(self.graphics_page(), "graphics", "Graphics")
-        stack.add_titled(self.system_page(), "system", "System")
-        stack.add_titled(self.prereq_page.build(), "prereqs", "Pre-Requirements")
-        stack.add_titled(self.saves_page(), "saves", "Saves")
-        stack.add_titled(self.about_page(), "about", "About")
+        stack.add_titled_with_icon(self.graphics_page(), "graphics", "Graphics", "video-display-symbolic")
+        stack.add_titled_with_icon(self.system_page(), "system", "System", "preferences-system-symbolic")
+        stack.add_titled_with_icon(
+            self.prereq_page.build(), "prereqs", "Pre-Requirements", "emblem-default-symbolic"
+        )
+        stack.add_titled_with_icon(self.saves_page(), "saves", "Saves", "document-save-symbolic")
+        stack.add_titled_with_icon(self.about_page(), "about", "About", "help-about-symbolic")
 
         switcher = Adw.ViewSwitcher()
         switcher.set_stack(stack)
         switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
         header.set_title_widget(switcher)
 
-        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        bottom.set_margin_top(12)
-        bottom.set_margin_bottom(12)
-        bottom.set_margin_start(18)
-        bottom.set_margin_end(18)
+        stack.add_css_class("glass")
+        stack.set_overflow(Gtk.Overflow.HIDDEN)
+
+        bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        bottom.append(self.prepare_widget())
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        row.add_css_class("play-row")
+        bottom.append(row)
 
         self.status = Gtk.Label(xalign=0.0, hexpand=True)
         self.status.set_wrap(True)
         self.status.add_css_class("dim-label")
         self.status.set_text(self.launch_summary())
-        bottom.append(self.status)
+        row.append(self.status)
 
         reset = Gtk.Button(label="Reset to recommended")
+        reset.add_css_class("flat")
+        reset.set_valign(Gtk.Align.CENTER)
         reset.connect("clicked", self.on_reset)
-        bottom.append(reset)
+        row.append(reset)
+
+        self.prepare_button = Gtk.Button(label="Prepare")
+        self.prepare_button.set_tooltip_text(
+            "Make every pipeline the game has used before, then close it. "
+            "PLAY does this by itself the first time a new build or driver starts."
+        )
+        self.prepare_button.set_valign(Gtk.Align.CENTER)
+        self.prepare_button.connect("clicked", self.on_prepare)
+        row.append(self.prepare_button)
 
         self.play_button = Gtk.Button(label="PLAY")
-        self.play_button.add_css_class("destructive-action")
-        self.play_button.set_size_request(150, 44)
+        self.play_button.add_css_class("play-bar")
         self.play_button.connect("clicked", self.on_play)
         self.update_play()
-        bottom.append(self.play_button)
+        row.append(self.play_button)
 
         toolbar.set_content(stack)
         toolbar.add_bottom_bar(bottom)
         return toolbar
+
+    def prepare_widget(self) -> Gtk.Widget:
+        """The Prepare card: hidden until a prepare runs."""
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card.add_css_class("prepare-card")
+        card.set_visible(False)
+        self.prepare_card = card
+
+        self.prepare_bar = Gtk.ProgressBar()
+        card.append(self.prepare_bar)
+
+        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        card.append(line)
+        self.prepare_label = Gtk.Label(xalign=0.0, hexpand=True)
+        self.prepare_label.set_wrap(True)
+        line.append(self.prepare_label)
+
+        self.prepare_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.prepare_actions.set_visible(False)
+        retry = Gtk.Button(label="Retry")
+        retry.connect("clicked", lambda _b: self.start_game(prepare_mode="exit" if not self.prepare_then_play else "play"))
+        anyway = Gtk.Button(label="Play anyway")
+        anyway.add_css_class("suggested-action")
+        anyway.connect("clicked", lambda _b: self.start_game(prepare_mode=None))
+        self.prepare_actions.append(retry)
+        self.prepare_actions.append(anyway)
+        line.append(self.prepare_actions)
+        return card
 
     # --- pages -------------------------------------------------------------
 
@@ -438,6 +506,28 @@ class Launcher(Adw.Application):
         hints.set_active(self.env.get("NOCX_PROMPTS", "auto") in ("auto", "keyboard"))
         startup.add(hints)
         self.rows["hints"] = hints
+
+        online = Adw.PreferencesGroup()
+        online.set_title("Multiplayer")
+        online.set_description(
+            "sixm adds online play with servers and a server browser (F7 in game). "
+            "It is a separate GPL-3.0 project, downloaded from github.com/traidy2222/sixm "
+            "on first use and checked against its release checksums."
+        )
+        page.add(online)
+        self.sixm_row = Adw.SwitchRow()
+        self.sixm_row.set_title("Online multiplayer (sixm)")
+        self.sixm_row.set_active(sixm.enabled(self.install.root))
+        self.sixm_row.set_subtitle(self.sixm_subtitle())
+        online.add(self.sixm_row)
+        update = Adw.ActionRow()
+        update.set_title("Update sixm")
+        update.set_subtitle("sixm also updates itself in game with F8.")
+        update_button = Gtk.Button(label="Check now")
+        update_button.set_valign(Gtk.Align.CENTER)
+        update_button.connect("clicked", self.on_sixm_update)
+        update.add_suffix(update_button)
+        online.add(update)
 
         files = Adw.PreferencesGroup()
         files.set_title("Files")
@@ -752,8 +842,11 @@ class Launcher(Adw.Application):
         # readiness asynchronously, so the final verdict is only known after
         # the checks have run.
         diag.record_gate(self.install.ok, self.prereqs_ready, enabled, self.launch_summary())
+        busy = self.game is not None
         if self.play_button is not None:
-            self.play_button.set_sensitive(enabled)
+            self.play_button.set_sensitive(enabled and not busy)
+        if self.prepare_button is not None:
+            self.prepare_button.set_sensitive(enabled and not busy)
         if self.status is not None and not self.status.get_text().startswith("Starting"):
             self.status.set_text(self.launch_summary())
 
@@ -992,6 +1085,14 @@ class Launcher(Adw.Application):
             self.saves_state_row.set_subtitle(saves.describe(data, self.saves_title_id))
 
     def on_play(self, _button: Gtk.Button) -> None:
+        self.begin(prepare_only=False)
+
+    def on_prepare(self, _button: Gtk.Button) -> None:
+        self.begin(prepare_only=True)
+
+    def begin(self, prepare_only: bool) -> None:
+        """Save the settings, set sixm up, then start the game: prepared first
+        when this build and driver have not been, or when asked."""
         if not self.install.ok or self.install.run_script is None:
             if self.status:
                 self.status.set_text("Cannot start: " + "; ".join(self.install.missing))
@@ -1007,9 +1108,65 @@ class Launcher(Adw.Application):
             if self.status:
                 self.status.set_text(f"Could not save settings: {error}")
             return
+        for button in (self.play_button, self.prepare_button):
+            if button:
+                button.set_sensitive(False)
+        if self.status:
+            self.status.set_text("Checking the build...")
+        want_sixm = bool(self.sixm_row and self.sixm_row.get_active())
 
-        if self.play_button:
-            self.play_button.set_sensitive(False)
+        def work() -> None:
+            note = self.ready_sixm(want_sixm)
+            ident = prepare.identity(self.install.root)
+            GLib.idle_add(self.after_checks, prepare_only, ident, note)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def ready_sixm(self, on: bool) -> str | None:
+        """Off the UI thread: sixm fetched if needed and put in or taken out.
+        Returns a note when it could not be, and the game starts without it."""
+        try:
+            if on and not sixm.have():
+                GLib.idle_add(self.set_status, "Downloading sixm...")
+                sixm.fetch()
+            sixm.switch(self.install.root, on and sixm.have())
+        except Exception as error:  # noqa: BLE001 (network, disk, GitHub: all mean "without sixm")
+            try:
+                sixm.switch(self.install.root, False)
+            except Exception:  # noqa: BLE001
+                pass
+            return f"Multiplayer is off this time: {error}"
+        return None
+
+    def set_status(self, text: str) -> bool:
+        if self.status:
+            self.status.set_text(text)
+        return False
+
+    def after_checks(self, prepare_only: bool, ident: str | None, note: str | None) -> bool:
+        if self.sixm_row is not None:
+            self.sixm_row.set_subtitle(note or self.sixm_subtitle())
+        self.prepare_ident = ident
+        if prepare_only:
+            self.start_game(prepare_mode="exit")
+        elif not prepare.prepared(ident):
+            self.start_game(prepare_mode="play")
+        else:
+            self.start_game(prepare_mode=None)
+        return False
+
+    def start_game(self, prepare_mode: str | None) -> None:
+        """Start run.sh. With `prepare_mode` (`exit` or `play`) the launcher
+        stays up and times the game's preload; without one it closes as soon
+        as the game is started."""
+        if self.game is not None and self.game.poll() is None:
+            return
+        self.game = None
+        if self.prepare_actions:
+            self.prepare_actions.set_visible(False)
+        for button in (self.play_button, self.prepare_button):
+            if button:
+                button.set_sensitive(False)
         if self.status:
             self.status.set_text("Starting the game...")
 
@@ -1023,27 +1180,140 @@ class Launcher(Adw.Application):
         if console:
             command += ["--", "--console", console.replace("_", "-")]
 
-        def launch() -> None:
-            try:
-                subprocess.Popen(
-                    command,
-                    cwd=str(self.install.root),
-                    start_new_session=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            except OSError as error:
-                GLib.idle_add(self.on_launch_failed, str(error))
-                return
-            GLib.idle_add(self.quit)
+        env = dict(os.environ)
+        # run.sh keeps a caller's variables over linux.env's (linux/common.sh).
+        if prepare_mode:
+            env["NOCX_PRELOAD"] = prepare_mode
+            prepare.clear()
+        try:
+            game = subprocess.Popen(
+                command,
+                cwd=str(self.install.root),
+                env=env,
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as error:
+            self.on_launch_failed(str(error))
+            return
+        if not prepare_mode:
+            self.quit()
+            return
 
-        threading.Thread(target=launch, daemon=True).start()
+        self.game = game
+        self.prepare_then_play = prepare_mode == "play"
+        self.prepare_tracker = prepare.Tracker()
+        self.prepare_began = self.prepare_changed = time.monotonic()
+        self.prepare_seen = None
+        if self.prepare_card:
+            self.prepare_card.set_visible(True)
+        if self.status:
+            self.status.set_text(
+                "First start of this build: making the game's pipelines, then it plays."
+                if self.prepare_then_play
+                else "Preparing: the game closes itself when its pipelines are made."
+            )
+        self.tick_prepare()
+        GLib.timeout_add(500, self.tick_prepare)
+
+    def tick_prepare(self) -> bool:
+        """Every half second while preparing: the bar, the line, the end."""
+        if self.game is None:
+            return False
+        now = time.monotonic()
+        progress = prepare.read()
+        seen = None if progress is None else f"{progress.state}:{progress.made}:{progress.elapsed_ms}"
+        if seen != self.prepare_seen:
+            self.prepare_seen = seen
+            self.prepare_changed = now
+        if progress is not None:
+            self.prepare_tracker.push(now, progress)
+        elapsed = progress.elapsed_ms / 1000 if progress else now - self.prepare_began
+        if self.prepare_bar:
+            if progress is None or progress.of == 0:
+                self.prepare_bar.pulse()
+            else:
+                self.prepare_bar.set_fraction(prepare.fraction(progress))
+        if self.prepare_label:
+            self.prepare_label.set_text(
+                prepare.describe(progress, elapsed, self.prepare_tracker.left_s(progress) if progress else (None, True))
+            )
+
+        exited = self.game.poll() is not None
+        if progress is not None and progress.state == "done":
+            prepare.mark(self.prepare_ident)
+            if self.prepare_then_play:
+                # The game plays on; the launcher's work is done.
+                self.quit()
+                return False
+            if exited:
+                self.prepare_finished("Prepared. PLAY starts straight into the game now.")
+                return False
+            return True
+        if exited:
+            self.prepare_failed("The game closed before it finished preparing.")
+            return False
+        if now - self.prepare_changed > prepare.STALL_S:
+            if self.prepare_then_play:
+                # The game is up and lets the player in by itself after its
+                # hold; the launcher stops watching.
+                self.quit()
+                return False
+            self.prepare_failed(f"No progress for {int(prepare.STALL_S)} s.")
+            return False
+        return True
+
+    def prepare_finished(self, text: str) -> None:
+        self.game = None
+        if self.prepare_bar:
+            self.prepare_bar.set_fraction(1.0)
+        self.update_play()
+        if self.status:
+            self.status.set_text(text)
+
+    def prepare_failed(self, text: str) -> None:
+        self.game = None
+        if self.prepare_label:
+            self.prepare_label.set_text(f"Prepare failed: {text}")
+        if self.prepare_actions:
+            self.prepare_actions.set_visible(True)
+        self.update_play()
+
+    def sixm_subtitle(self) -> str:
+        tag = sixm.version()
+        if tag:
+            return f"Downloaded: {tag}"
+        return "Not downloaded yet. Turning this on downloads it at PLAY."
+
+    def on_sixm_update(self, button: Gtk.Button) -> None:
+        button.set_sensitive(False)
+        if self.sixm_row:
+            self.sixm_row.set_subtitle("Checking github.com/traidy2222/sixm...")
+
+        def work() -> None:
+            try:
+                tag = sixm.fetch(fresh=True)
+                if sixm.enabled(self.install.root):
+                    sixm.switch(self.install.root, True)
+                text = f"Downloaded: {tag}"
+            except Exception as error:  # noqa: BLE001
+                text = f"Could not update sixm: {error}"
+            GLib.idle_add(self.sixm_updated, button, text)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def sixm_updated(self, button: Gtk.Button, text: str) -> bool:
+        button.set_sensitive(True)
+        if self.sixm_row:
+            self.sixm_row.set_subtitle(text)
+        return False
 
     def on_launch_failed(self, message: str) -> bool:
         if self.status:
             self.status.set_text(f"Could not start the game: {message}")
-        if self.play_button:
-            self.play_button.set_sensitive(True)
+        self.game = None
+        self.update_play()
         return False
 
 
