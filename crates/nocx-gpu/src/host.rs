@@ -785,6 +785,41 @@ fn sweep() {
     }
     crate::pipeline::save_lists_soon();
     crate::shadow::let_go_idle();
+    trim_empty_heaps_over_budget(now);
+}
+
+/// `NOCX_OVERBUDGET_RECLAIM=0` turns it off (on by default; from upstream
+/// 12.09.3): while the card's use is above its budget, the buffer pools give
+/// back every empty heap instead of keeping one spare per kind, at most
+/// every 5 s.
+fn trim_empty_heaps_over_budget(now: u64) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = !std::env::var("NOCX_OVERBUDGET_RECLAIM").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
+        tracing::info!(on, "card memory: empty buffer-pool heaps given back over the budget (NOCX_OVERBUDGET_RECLAIM)");
+        on
+    });
+    if !on {
+        return;
+    }
+    let Some(f) = crate::cardmem::figures() else { return };
+    if f.budget == 0 || f.used <= f.budget {
+        return;
+    }
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if now < LAST.load(Ordering::Relaxed) + 5_000 {
+        return;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    let (heaps, bytes) = crate::heaps::trim_empty();
+    if heaps > 0 {
+        tracing::info!(
+            "card memory: over the budget, {heaps} empty pool heaps given back ({} MB); used {} / budget {} MB",
+            bytes >> 20,
+            f.used >> 20,
+            f.budget >> 20
+        );
+    }
 }
 
 /// At a quiet submission boundary, lets the ended views of the title stop
