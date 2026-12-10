@@ -119,6 +119,8 @@ printf 'staging %s...\n' "$NAME"
 cp -a "$REPO_ROOT/bin" "$STAGE/bin"
 cp -a "$REPO_ROOT/launcher" "$STAGE/launcher"
 cp -a "$REPO_ROOT/release" "$STAGE/release"
+# The launcher's About page reads it; a package has no git history.
+printf 'v%s\n' "$VERSION" > "$STAGE/VERSION"
 
 # The Windows launcher is an upstream leftover: nothing on Linux references it
 # and its update check points at a third-party server, so it must not reach

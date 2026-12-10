@@ -1,19 +1,20 @@
-/* The launcher's look: one glass card over a painted night sky, a PLAY bar
-   along the bottom. Plain GTK 4 CSS, no images; libadwaita's own colours
-   still drive the text and the rows. */
+/* The launcher's look: a sidebar and one glass content card over a painted
+   night sky, the game's own splash art on Home, a PLAY bar along the bottom.
+   Plain GTK 4 CSS; libadwaita's own colours still drive the text and rows. */
 
 window.nocx {
   background-color: #0b0d14;
   background-image:
-    radial-gradient(ellipse at 18% 0%, alpha(#ff5a36, 0.32), transparent 55%),
-    radial-gradient(ellipse at 100% 30%, alpha(#7c4dff, 0.28), transparent 60%),
-    radial-gradient(ellipse at 50% 120%, alpha(#00b3ff, 0.22), transparent 60%),
+    radial-gradient(ellipse at 18% 0%, alpha(#ff5a36, 0.30), transparent 55%),
+    radial-gradient(ellipse at 100% 30%, alpha(#7c4dff, 0.26), transparent 60%),
+    radial-gradient(ellipse at 50% 120%, alpha(#00b3ff, 0.20), transparent 60%),
     linear-gradient(180deg, #10121c, #07080d);
 }
 
 window.nocx toolbarview,
 window.nocx headerbar,
-window.nocx .bottom-bar,
+window.nocx navigation-view,
+window.nocx .sidebar-pane,
 window.nocx preferencespage,
 window.nocx preferencespage scrolledwindow,
 window.nocx preferencespage viewport {
@@ -25,8 +26,55 @@ window.nocx headerbar {
   color: #f3f4f8;
 }
 
+/* --- sidebar ----------------------------------------------------------- */
+
+.sidebar-pane {
+  border-right: 1px solid alpha(#ffffff, 0.06);
+}
+
+.brand {
+  padding: 0 20px 14px 20px;
+}
+
+.brand-name {
+  font-weight: 900;
+  font-size: 1.6em;
+  letter-spacing: 0.22em;
+  color: #ffffff;
+}
+
+.brand-tag {
+  font-size: 0.85em;
+  color: alpha(#ffffff, 0.55);
+}
+
+window.nocx list.navigation-sidebar {
+  background: transparent;
+  padding: 0 10px;
+}
+
+window.nocx list.navigation-sidebar > row {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  margin: 2px 0;
+}
+
+window.nocx list.navigation-sidebar > row:selected {
+  background-image: linear-gradient(90deg, alpha(#ff3d2e, 0.30), alpha(#ff7a1a, 0.10));
+  color: #ffffff;
+}
+
+.side-foot {
+  padding: 12px 20px 16px 20px;
+  font-size: 0.8em;
+  color: alpha(#ffffff, 0.45);
+}
+
+/* --- content card ------------------------------------------------------ */
+
 .glass {
-  margin: 6px 18px 0 18px;
+  margin: 0 18px 0 6px;
   border-radius: 18px;
   background-color: alpha(#161926, 0.66);
   border: 1px solid alpha(#ffffff, 0.08);
@@ -38,8 +86,93 @@ window.nocx headerbar {
   border: 1px solid alpha(#ffffff, 0.06);
 }
 
+.row-note {
+  margin: 8px 4px 0 4px;
+}
+
+/* --- home -------------------------------------------------------------- */
+
+.hero-empty {
+  background-image:
+    radial-gradient(ellipse at 70% 20%, alpha(#ff7a1a, 0.35), transparent 60%),
+    radial-gradient(ellipse at 10% 90%, alpha(#7c4dff, 0.35), transparent 60%);
+}
+
+.hero-shade {
+  background-image: linear-gradient(180deg, alpha(#07080d, 0.0) 35%, alpha(#07080d, 0.92));
+}
+
+.hero-info {
+  padding: 28px 32px;
+}
+
+.hero-title {
+  font-weight: 900;
+  font-size: 2.4em;
+  color: #ffffff;
+  text-shadow: 0 2px 12px alpha(#000000, 0.6);
+}
+
+.chip {
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 0.85em;
+  font-weight: 600;
+  background-color: alpha(#0b0d14, 0.62);
+  border: 1px solid alpha(#ffffff, 0.14);
+  color: #f3f4f8;
+}
+
+.chip-ok { border-color: alpha(#3ddc84, 0.65); color: #9ff2c3; }
+.chip-warn { border-color: alpha(#ffb11a, 0.70); color: #ffd98a; }
+.chip-bad { border-color: alpha(#ff4d4d, 0.75); color: #ffaaaa; }
+
+/* --- prepare ----------------------------------------------------------- */
+
+.prepare-card {
+  margin-top: 6px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background-color: alpha(#0b0d14, 0.72);
+  border: 1px solid alpha(#ffffff, 0.10);
+}
+
+.cell-caption {
+  font-size: 0.72em;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: alpha(#ffffff, 0.5);
+}
+
+.cell-value {
+  font-size: 1.15em;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.prepare-card progressbar trough {
+  min-height: 8px;
+  border-radius: 4px;
+  background-color: alpha(#ffffff, 0.08);
+}
+
+.prepare-card progressbar progress {
+  min-height: 8px;
+  border-radius: 4px;
+  background-image: linear-gradient(90deg, #ff3d2e, #ffb11a);
+}
+
+/* --- play bar ---------------------------------------------------------- */
+
 .play-row {
-  margin: 12px 18px 16px 18px;
+  margin: 12px 18px 16px 6px;
+}
+
+button.pill-button {
+  min-height: 40px;
+  padding: 0 22px;
+  border-radius: 12px;
+  font-weight: 700;
 }
 
 button.play-bar {
@@ -62,24 +195,4 @@ button.play-bar:disabled {
   background-image: linear-gradient(90deg, alpha(#ff3d2e, 0.35), alpha(#ff7a1a, 0.35));
   color: alpha(#ffffff, 0.5);
   box-shadow: none;
-}
-
-.prepare-card {
-  margin: 10px 18px 0 18px;
-  padding: 12px 16px;
-  border-radius: 14px;
-  background-color: alpha(#161926, 0.72);
-  border: 1px solid alpha(#ffffff, 0.08);
-}
-
-.prepare-card progressbar trough {
-  min-height: 8px;
-  border-radius: 4px;
-  background-color: alpha(#ffffff, 0.08);
-}
-
-.prepare-card progressbar progress {
-  min-height: 8px;
-  border-radius: 4px;
-  background-image: linear-gradient(90deg, #ff3d2e, #ffb11a);
 }

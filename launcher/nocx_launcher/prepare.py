@@ -137,24 +137,26 @@ def mmss(seconds: float) -> str:
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
-def describe(p: Progress | None, elapsed_s: float, left: tuple[float | None, bool]) -> str:
-    """One line for under the bar."""
+def cells(p: Progress | None, elapsed_s: float, left: tuple[float | None, bool]) -> dict[str, str]:
+    """The four timer cells: phase, pipeline counts, elapsed, time left."""
     if p is None:
-        return f"Starting the game  ·  {mmss(elapsed_s)}"
+        return {"phase": "Starting the game", "count": "—", "elapsed": mmss(elapsed_s), "left": "—"}
     phase = {
-        "compiling": "Compiling pipelines",
-        "loading": "Loading pipelines from the cache",
+        "compiling": "Compiling",
+        "loading": "Loading from cache",
         "flushing": "Writing the cache",
         "done": "Ready",
     }.get(p.state, "Preparing")
-    text = f"{phase}  ·  {p.made:,} / {p.of:,}  ·  {mmss(elapsed_s)}"
     seconds, rough = left
-    if p.state in ("compiling", "loading"):
-        if seconds is None:
-            text += "  ·  estimating…"
-        else:
-            text += f"  ·  {'about ' if rough else ''}{mmss(seconds)} left"
-    return text
+    if p.state == "done":
+        remaining = "0:00"
+    elif p.state == "flushing":
+        remaining = "a moment"
+    elif seconds is None:
+        remaining = "estimating…"
+    else:
+        remaining = f"{'about ' if rough else ''}{mmss(seconds)}"
+    return {"phase": phase, "count": f"{p.made:,} / {p.of:,}", "elapsed": mmss(elapsed_s), "left": remaining}
 
 
 def fraction(p: Progress | None) -> float:

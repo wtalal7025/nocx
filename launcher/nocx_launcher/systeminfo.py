@@ -400,6 +400,51 @@ def title_id_from_manifest(exe: Path | None) -> str | None:
         return None
 
 
+def _appxmanifest(exe: Path | None) -> str:
+    if exe is None:
+        return ""
+    try:
+        return (exe.parent / "appxmanifest.xml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def game_title(exe: Path | None) -> str:
+    """The title's own display name from its `appxmanifest.xml`."""
+    match = re.search(r"<DisplayName>\s*([^<]+?)\s*</DisplayName>", _appxmanifest(exe))
+    return match.group(1) if match else "Game not chosen"
+
+
+def game_art(exe: Path | None) -> Path | None:
+    """The title's splash image, read from the user's own install (the
+    `SplashScreen` its manifest names); never shipped with the layer."""
+    match = re.search(r"<uap:SplashScreen\b[^>]*\bImage\s*=\s*\"([^\"]+)\"|SplashScreen\b[^>]*\bImage\s*=\s*\"([^\"]+)\"", _appxmanifest(exe))
+    if exe is None or match is None:
+        return None
+    art = exe.parent / (match.group(1) or match.group(2)).replace("\\", "/")
+    return art if art.is_file() else None
+
+
+def layer_version(root: Path | None) -> str:
+    """`git describe` in a source checkout, the package's VERSION file
+    otherwise."""
+    if root is None:
+        return "unknown"
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(root), "describe", "--tags", "--always"],
+            capture_output=True, text=True, timeout=2, check=False,
+        ).stdout.strip()
+        if out:
+            return out
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        return (root / "VERSION").read_text(encoding="utf-8").strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
 def game_folder_problem(folder: Path) -> str | None:
     """Why `folder` is not a usable game folder, or None when it is."""
     try:
