@@ -705,24 +705,49 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
     ok.then_some(m.ullAvailPhys)
 }
 
-/// Effective idle timeout (in milliseconds) for system-RAM caches (loose
-/// shadows), scaled down
-/// when free physical RAM is low. Never returns less than 2,000 ms.
-pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
+/// Effective idle timeout (in milliseconds) for system-RAM caches, scaled down
+/// when free physical RAM is low. The three rungs are the caller's: loose
+/// shadows pass `[10_000, 5_000, 2_000]`, idle spare heaps their own
+/// ([`crate::heaps::ram_spare_ms`]), shorter under the memory saver.
+pub(crate) fn ram_idle_ms(available: Option<u64>, [normal, moderate, high]: [u64; 3]) -> u64 {
     const GIB: u64 = 1024 * 1024 * 1024;
-    const NORMAL_MS: u64 = 10_000;
-    const MODERATE_MS: u64 = 5_000;
-    const HIGH_MS: u64 = 2_000;
-    let Some(avail) = avail_phys else {
-        return NORMAL_MS;
-    };
-    if avail < 2 * GIB {
-        HIGH_MS
-    } else if avail < 4 * GIB {
-        MODERATE_MS
-    } else {
-        NORMAL_MS
+    match available {
+        Some(bytes) if bytes < 2 * GIB => high,
+        Some(bytes) if bytes < 4 * GIB => moderate,
+        _ => normal,
     }
+}
+
+/// The least free physical RAM, in MiB, for making new host copies on the card
+/// (`NOCX_HOST_RAM_FLOOR_MB`, default 768; `0` turns the gate off; ported from
+/// upstream, GPL-3.0-or-later).
+///
+/// The ceiling of `1 << 26` is in the same MiB unit the comparison uses, so it
+/// is 64 TiB: it only stops a nonsense value from wrapping the arithmetic
+/// below, it is not a 64 MiB clamp.
+pub(crate) fn host_ram_floor_mb() -> u64 {
+    static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| host_ram_floor_from(std::env::var("NOCX_HOST_RAM_FLOOR_MB").ok().as_deref()))
+}
+
+fn host_ram_floor_from(value: Option<&str>) -> u64 {
+    value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(768)
+        .min(1 << 26)
+}
+
+fn host_ram_ok_for(avail: Option<u64>, floor_mb: u64) -> bool {
+    floor_mb == 0 || avail.map_or(true, |a| (a >> 20) >= floor_mb)
+}
+
+/// Whether an optional card-side shadow copy may be made now.
+///
+/// Unknown RAM counts as room: the gate must never be the reason a copy that
+/// worked before goes missing, so a failed `GlobalMemoryStatusEx` falls through
+/// to the old behaviour.
+pub(crate) fn host_ram_ok() -> bool {
+    host_ram_ok_for(available_physical_ram(), host_ram_floor_mb())
 }
 
 /// How many references are held on a host object (its COM count): ours
@@ -1516,12 +1541,32 @@ fn presents_ahead_line() {
     (p.presents, p.air, p.call, p.land) = (0, (0, 0), (0, 0), (0, 0, 0));
 }
 
+/// Whether the card's clock is asked for by name (`NOCX_CARD_CLOCK=1`),
+/// which is also what makes [`Host::card_clock`] build it when the perf
+/// overlay is not shown.
+fn card_clock_wanted() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("NOCX_CARD_CLOCK").is_some_and(|v| v == "1"))
+}
+
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time. Returns the card's busy share by this count, in percent.
 fn card_clock_line(frames: f64, ms: f64) -> f64 {
     let [idle, behind, stood, both, graphics, compute] =
         CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
+    // At INFO, when asked for by name. The frame line's `ms on the GPU`
+    // counts only the time a submission stood waiting for the card, and in
+    // the pipelined (`late`) path that stays 0 whenever nothing stalled, so
+    // it reads 0.0 even while the card is the limit.
+    if card_clock_wanted() {
+        tracing::info!(
+            "card clock ms/frame: nothing of ours queued {idle:.1} ms ({busy:.0}% busy by this count); \
+             {behind:.1} ms of that idle behind the submitting thread; the submitting thread stood waiting for \
+             the card {stood:.1} ms; both queues busy {both:.1} ms; standing at a wait for the other queue: \
+             graphics {graphics:.1} ms, compute {compute:.1} ms"
+        );
+    }
     tracing::debug!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest while the title \
@@ -1859,6 +1904,22 @@ fn create() -> windows::core::Result<Host> {
             tracing::info!(lanes = max, "host device: shaders translated for waves of this many lanes");
             nocx_shader::emit::set_host_max_wave(max);
         }
+        // Native 16-bit operations, for the translator's rounding of 16-bit float
+        // results where `NOCX_SHADER_OPT` asks for it (`nocx_shader::emit::OPT_NATIVE_F16`).
+        let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
+        // SAFETY: writes `o4` of the given size.
+        let native16 = unsafe {
+            device
+                .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, (&raw mut o4).cast(), size_of_val(&o4) as u32)
+                .is_ok()
+                && o4.Native16BitShaderOpsSupported.as_bool()
+        };
+        nocx_shader::emit::set_host_native_16bit(native16);
+        tracing::info!(
+            native16,
+            asked = nocx_shader::emit::shader_opt() & nocx_shader::emit::OPT_NATIVE_F16 != 0,
+            "host device: native 16-bit operations; 16-bit float results rounded by the card where asked (NOCX_SHADER_OPT bit 128)"
+        );
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
@@ -5916,12 +5977,16 @@ fn relay_hand_back(back: &[Declared]) {
     }
     #[cfg(feature = "diagnostics")]
     let scanning = std::time::Instant::now();
+    // Hitch attribution: ungated, so a release build can say what a long
+    // frame spent on its readback.
+    let hitch_scanning = std::time::Instant::now();
     // Looked through without a lock: a piece that changes meanwhile (a
     // later flight writing, the title's bytes going in) is found now or by
     // that flight's landing, and the merge looks again under the lock.
     let found = crate::shadow::find_all(&work);
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(crate::copystat::C::BackScanUs, scanning.elapsed().as_micros() as u64);
+    crate::hitch::add(crate::hitch::Part::Readback, hitch_scanning.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
     let (mut now, mut title) = (Vec::new(), Vec::new());
     for ((shadow, from, to), found) in work.iter().zip(found) {
         let mut written = 0;
@@ -6558,8 +6623,7 @@ impl Host {
     fn card_clock_held_enabled() -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            tracing::enabled!(tracing::Level::DEBUG)
-                || std::env::var_os("NOCX_CARD_CLOCK").is_some_and(|v| v == "1")
+            tracing::enabled!(tracing::Level::DEBUG) || card_clock_wanted()
         })
     }
 
@@ -8974,7 +9038,13 @@ impl Host {
     /// Runs closed lists and waits for them, and with [`late`] for
     /// everything sent to the card before them, which is settled first.
     pub(crate) fn execute(&self, runs: &[&HostList]) {
+        // Hitch attribution: the submission as this thread spends it.
+        let hitch_began = std::time::Instant::now();
         let _ = self.submit(runs, false, false, crate::queues::GRAPHICS, [0; 2]);
+        crate::hitch::add(
+            crate::hitch::Part::Submission,
+            hitch_began.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+        );
     }
 
     /// Host queue `queue` runs nothing sent to it from here on before the
@@ -9351,10 +9421,16 @@ impl Host {
         // The profiler's zones of what is done here around the submission.
         let _zones = crate::submitzones::enter(crate::submitzones::Place::Join);
         late_threads();
+        // Hitch attribution: the submission as this thread spends it.
+        let hitch_began = std::time::Instant::now();
         let sent = {
             let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
             self.submit(&runs, true, false, queue, after)
         };
+        crate::hitch::add(
+            crate::hitch::Part::Submission,
+            hitch_began.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+        );
         let Some((submitted, sent)) = sent else {
             // (Not reached: a submission sent ahead always comes back.)
             crate::list::recycle(lists, &order);
@@ -9439,9 +9515,19 @@ impl Host {
     /// it ran and was waited for after all.
     fn execute_own(&self, list: &HostList) -> u64 {
         late_threads();
+        // Hitch attribution: the submission as this thread spends it.
+        let hitch_began = std::time::Instant::now();
         let Some((submitted, sent)) = self.submit(&[list], true, true, crate::queues::GRAPHICS, [0; 2]) else {
+            crate::hitch::add(
+                crate::hitch::Part::Submission,
+                hitch_began.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+            );
             return 0;
         };
+        crate::hitch::add(
+            crate::hitch::Part::Submission,
+            hitch_began.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+        );
         let number = sent.number;
         {
             let mut line = line();
@@ -13143,7 +13229,11 @@ impl Meter {
     fn frame(&mut self, hwnd: HWND) {
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
-            self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
+            let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
+            self.intervals.push(us);
+            // What the long frames were spent on (a no-op under the
+            // threshold, and off when `NOCX_HITCH_LOG_MS=0`).
+            crate::hitch::frame(u64::from(us));
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "nocx_gpu::frame", token = crate::frame::current(), "present: counted");
@@ -13544,6 +13634,22 @@ impl Meter {
                     to_ms(dd[8]),
                     to_ms(dd[9]),
                     to_ms(dd[10]),
+                );
+                // The title's barriers, counted in every build (see
+                // `barriers::live`): the baseline for the global-barrier
+                // deduplication, which a shipped build has to be able to
+                // report. `asked` is what the title's own entries leave and
+                // `globals` is what survives `NOCX_BARRIER_DEDUP`, so the
+                // pair shows what the deduplication removed.
+                let (bar_calls, bar_globals, bar_textures, bar_asked) = crate::barriers::live::take();
+                let per_call = if bar_calls > 0 { bar_globals as f64 / bar_calls as f64 } else { 0.0 };
+                tracing::info!(
+                    "cpu profile4 barriers /frame: calls {:.1} globals {:.1} ({:.2} per call) asked {:.1} textures {:.1}",
+                    bar_calls as f64 / prof_frames,
+                    bar_globals as f64 / prof_frames,
+                    per_call,
+                    bar_asked as f64 / prof_frames,
+                    bar_textures as f64 / prof_frames,
                 );
             }
             crate::cardzones::report();
@@ -14421,6 +14527,33 @@ impl Host {
             .is_some_and(|d| d.VendorId == 0x1002)
     }
 
+    /// The host GPU adapter's own memory, in bytes; 0 where it is not known.
+    pub(crate) fn adapter_memory(&self) -> u64 {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .map_or(0, |d| d.DedicatedVideoMemory as u64)
+    }
+
+    /// Whether the host device has D3D12 GPU upload heaps
+    /// (`D3D12_OPTIONS16.GPUUploadHeapSupported`), which
+    /// [`Host::card_mapped_buffer_as`] places a CPU-mapped card buffer in.
+    pub(crate) fn gpu_upload_supported(&self) -> bool {
+        static SUPPORTED: OnceLock<bool> = OnceLock::new();
+        *SUPPORTED.get_or_init(|| {
+            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+            // SAFETY: a plain query into a struct of its size.
+            let asked = unsafe {
+                self.device.CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS16,
+                    (&raw mut options).cast(),
+                    size_of_val(&options) as u32,
+                )
+            };
+            asked.is_ok() && options.GPUUploadHeapSupported.as_bool()
+        })
+    }
+
     /// Both of the system's memory groups for this process, in bytes: for
     /// the card's own memory and then for the PC's memory shared with the
     /// card, the budget, the use, what could still be reserved and what
@@ -14737,13 +14870,25 @@ impl Host {
     /// (`crate::hostmem`).
     #[track_caller]
     pub(crate) fn uav_buffer_in_heap(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, ID3D12Heap)> {
+        self.uav_buffer_in_heap_of(pool, size, D3D12_HEAP_TYPE_DEFAULT)
+    }
+
+    /// [`Host::uav_buffer_in_heap`] in a heap of `heap_type`
+    /// (for example `D3D12_HEAP_TYPE_GPU_UPLOAD` for the direct fed heap).
+    #[track_caller]
+    pub(crate) fn uav_buffer_in_heap_of(
+        &self,
+        pool: Pool,
+        size: u64,
+        heap_type: D3D12_HEAP_TYPE,
+    ) -> Option<(ID3D12Resource, ID3D12Heap)> {
         crate::made::at("card buffer", size);
         MADE[4].fetch_add(1, Ordering::Relaxed);
         MADE[5].fetch_add(size, Ordering::Relaxed);
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: size.max(1),
             Properties: D3D12_HEAP_PROPERTIES {
-                Type: D3D12_HEAP_TYPE_DEFAULT,
+                Type: heap_type,
                 ..Default::default()
             },
             Alignment: 0,
@@ -14763,6 +14908,41 @@ impl Host {
         let buffer = self.uav_buffer_from(&heap, 0, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
         Some((buffer, heap))
+    }
+
+    /// A heap of `bytes` in the card's memory for buffers to be placed in
+    /// (`crate::copyheaps`, `crate::ownedslab`). Counted in `pool`.
+    #[track_caller]
+    pub(crate) fn buffer_heap(&self, pool: Pool, bytes: u64) -> Option<ID3D12Heap> {
+        crate::made::at("card heap", bytes);
+        MADE[4].fetch_add(1, Ordering::Relaxed);
+        MADE[5].fetch_add(bytes, Ordering::Relaxed);
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: bytes.max(1),
+            Properties: D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_DEFAULT,
+                ..Default::default()
+            },
+            Alignment: 0,
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: plain creation.
+        let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
+        match (made, heap) {
+            (Ok(()), Some(heap)) => {
+                crate::hostmem::heap(pool, &heap);
+                Some(heap)
+            }
+            (Err(e), _) => {
+                tracing::warn!(error = %e, bytes, "host buffers: no heap in the card's memory for buffers");
+                None
+            }
+            (Ok(()), None) => {
+                tracing::warn!(bytes, "host buffers: no heap in the card's memory for buffers");
+                None
+            }
+        }
     }
 
     /// A buffer as [`Host::uav_buffer`]'s of `size` bytes placed at byte
@@ -15292,5 +15472,54 @@ mod copy_runs_tests {
         assert_eq!(sc.run_bounds.len(), 2);
         assert_eq!(&sc.runs_data[sc.run_bounds[0].0..sc.run_bounds[0].1], &[0, 1, 2]);
         assert_eq!(&sc.runs_data[sc.run_bounds[1].0..sc.run_bounds[1].1], &[3]);
+    }
+}
+
+#[cfg(test)]
+mod host_ram_floor_tests {
+    use super::*;
+
+    #[test]
+    fn the_ram_floor_is_a_megabyte_count_with_a_sane_default() {
+        assert_eq!(host_ram_floor_from(None), 768);
+        assert_eq!(host_ram_floor_from(Some("512")), 512);
+        assert_eq!(host_ram_floor_from(Some(" 0 ")), 0);
+        // Unparseable falls back to the default rather than disabling the gate.
+        assert_eq!(host_ram_floor_from(Some("soon")), 768);
+        assert_eq!(host_ram_floor_from(Some("")), 768);
+    }
+
+    #[test]
+    fn the_measured_death_state_is_not_room() {
+        // 147 MiB free is the measured state a 16 GiB host died in.
+        assert!(!host_ram_ok_for(Some(147 << 20), 768));
+        assert!(host_ram_ok_for(Some(768 << 20), 768));
+        assert!(!host_ram_ok_for(Some((768 << 20) - (1 << 20)), 768));
+    }
+
+    #[test]
+    fn unknown_ram_and_a_zero_floor_count_as_room() {
+        assert!(host_ram_ok_for(None, 768));
+        assert!(host_ram_ok_for(Some(0), 0));
+        assert!(host_ram_ok_for(None, 0));
+    }
+
+    /// The floor is compared in MiB (`a >> 20`), so a value below one MiB of
+    /// free RAM is the only thing that trips a floor of 1.
+    #[test]
+    fn the_floor_compares_whole_megabytes() {
+        assert!(!host_ram_ok_for(Some((1 << 20) - 1), 1));
+        assert!(host_ram_ok_for(Some(1 << 20), 1));
+        assert!(host_ram_ok_for(Some(0), 1) == false);
+    }
+
+    /// `1 << 26` is a ceiling in MiB, so it is 64 TiB, not 64 MiB: it bounds a
+    /// nonsense value without ever biting a real one.
+    #[test]
+    fn the_ceiling_is_sixty_four_tebibytes_not_megabytes() {
+        assert_eq!(host_ram_floor_from(Some("67108864")), 1 << 26);
+        assert_eq!(host_ram_floor_from(Some("999999999999")), 1 << 26);
+        // A huge floor still refuses a small host rather than wrapping.
+        assert!(!host_ram_ok_for(Some(16 << 30), 1 << 26));
     }
 }

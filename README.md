@@ -136,6 +136,7 @@ The log of the last run is `~/.local/share/nocx/play.log`. Attach it to an
 | What you see | What to do |
 |---|---|
 | `No module named gi` | Install Python 3.10+ with GTK 4: `sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1` |
+| `Namespace Vte not available` | Optional library, safe to ignore: the launcher starts without it and shows install commands to run in your own terminal. To get the in-launcher terminal: `gir1.2-vte-3.91` (Debian/Ubuntu), `vte291-gtk4` (Fedora — not `vte291`, which is the GTK 3 build), `vte4` (Arch), `typelib-1_0-Vte-3_91` (openSUSE) |
 | Ray tracing silently off | Wine's old `d3dcompiler_47.dll` is still in place. Run `bash linux/setup.sh` |
 | Prompts show Xbox icons, not keys | `F10` → Controls → set Prompts to `keyboard` |
 | Frame rate far below the table | Frame generation is on at 1440p. Turn it off |

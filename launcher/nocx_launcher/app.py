@@ -58,6 +58,7 @@ class Launcher(Adw.Application):
         self.game_row: Adw.ActionRow | None = None
         self.game_error: Gtk.Label | None = None
         self.tier_note: Gtk.Label | None = None
+        self.console_note: Gtk.Label | None = None
         self._chooser: Gtk.FileChooserNative | None = None
         # Set in build(): the window the dialogs hang off, and the Saves tab's
         # widgets. Declared here so the handlers never see an undefined name.
@@ -157,6 +158,34 @@ class Launcher(Adw.Application):
         self.tier_note.add_css_class("dim-label")
         tier_group.add(self.tier_note)
 
+        # The console model. `CONSOLE_PROFILES` was defined and never used, and
+        # the launcher never passed `--console`, so every machine ran as a
+        # Series X and a card that could not hold the 10 GB it is told it has
+        # was left with no way out.
+        console_group = Adw.PreferencesGroup()
+        console_group.set_title("Console model")
+        console_group.set_description(
+            "Which console the game believes it is running on. This sets the memory "
+            "it thinks it has and the size it draws at, not how good the picture looks."
+        )
+        page.add(console_group)
+
+        console = Adw.ComboRow()
+        console.set_title("Model")
+        console.set_model(Gtk.StringList.new([profiles.CONSOLE[k]["label"] for k in profiles.CONSOLE]))
+        console_group.add(console)
+        self.rows["console"] = console
+        detected = profiles.console_for_vram(self.gpu.vram_mb)
+        # An unreadable card is not a small card. Series X stays the default
+        # and the note says the launcher could not tell.
+        self.set_combo(console, list(profiles.CONSOLE), self.env.get("NOCX_CONSOLE"), detected or "series_x")
+        console.connect("notify::selected", self.on_console_changed)
+
+        self.console_note = Gtk.Label(xalign=0.0)
+        self.console_note.set_wrap(True)
+        self.console_note.add_css_class("dim-label")
+        console_group.add(self.console_note)
+
         group = Adw.PreferencesGroup()
         group.set_title("Graphics")
         group.set_description("On top of the card preset. Change any of these after picking one above.")
@@ -231,6 +260,7 @@ class Launcher(Adw.Application):
 
         page.add(self.advanced_group())
         self.update_tier_note()
+        self.update_console_note()
         return page
 
     def advanced_group(self) -> Adw.PreferencesGroup:
@@ -271,6 +301,12 @@ class Launcher(Adw.Application):
             ("framegen", "NOCX_XESS_FG", profiles.FRAME_GEN),
             ("texture", "NOCX_TEXTURE_DETAIL", profiles.TEXTURE_DETAIL),
         ):
+            # Series S is the point of the console row: it is the model that
+            # draws at 1080p. A card preset that put it back to 1440p would
+            # undo the reason the user picked it, and the note above the row
+            # promises 1080p.
+            if name == "resolution" and self.selected_console() == "series_s":
+                continue
             target = self.rows.get(name)
             wanted = preset["env"].get(env_key)
             if not isinstance(target, Adw.ComboRow) or wanted not in mapping:
@@ -278,6 +314,10 @@ class Launcher(Adw.Application):
             target.set_selected(list(mapping).index(wanted))
             self.refresh_combo_title(target, list(mapping))
         self.update_tier_note()
+
+    def selected_console(self) -> str | None:
+        """The key of the chosen console model, or None if the row is absent."""
+        return self.combo_key("console", profiles.CONSOLE)
 
     def update_tier_note(self) -> None:
         """Say plainly whether the selected card preset was measured."""
@@ -293,6 +333,50 @@ class Launcher(Adw.Application):
         # tiers, so no prefix is added: it read "Not measured. Not measured on
         # an 8 GB card." when one was.
         self.tier_note.set_text(preset["note"])
+
+    def on_console_changed(self, row: Adw.ComboRow, _param: object) -> None:
+        """Series S draws at 1080p; Series X keeps the game's own 4K.
+
+        The resolution follows the model rather than the other way round: a
+        Series S that still reported a 4K display would cost the same as a
+        Series X and save nothing.
+        """
+        keys = list(profiles.CONSOLE)
+        index = row.get_selected()
+        if not 0 <= index < len(keys):
+            return
+        self.refresh_combo_title(row, keys)
+        wanted = profiles.CONSOLE[keys[index]]["resolution"]
+        target = self.rows.get("resolution")
+        if isinstance(target, Adw.ComboRow) and wanted in profiles.RESOLUTIONS:
+            target.set_selected(list(profiles.RESOLUTIONS).index(wanted))
+            self.refresh_combo_title(target, list(profiles.RESOLUTIONS))
+        self.update_console_note()
+
+    def update_console_note(self) -> None:
+        """Why this model, and whether the launcher could read the card."""
+        if self.console_note is None:
+            return
+        row = self.rows.get("console")
+        keys = list(profiles.CONSOLE)
+        index = row.get_selected() if isinstance(row, Adw.ComboRow) else -1
+        if not 0 <= index < len(keys):
+            return
+        key = keys[index]
+        text = profiles.console_note(key)
+        if self.gpu.vram_mb <= 0:
+            text = (
+                "This card does not report its memory, so the launcher cannot tell "
+                "which model suits it. Series X is the default; pick Series S if the "
+                "game runs slowly or stalls.\n\n" + text
+            )
+        elif key == "series_x" and profiles.console_for_vram(self.gpu.vram_mb) == "series_s":
+            text = (
+                f"This card reports {self.gpu.vram_mb} MB, which is under the "
+                f"{profiles.SERIES_X_GPU_OPTIMAL_MB // 1024} GB Series X is told it has. "
+                "Series S is the safer choice here.\n\n" + text
+            )
+        self.console_note.set_text(text)
 
     def system_page(self) -> Gtk.Widget:
         page = Adw.PreferencesPage()
@@ -452,7 +536,17 @@ class Launcher(Adw.Application):
             self.info_row(
                 "Resolution",
                 "Series X builds allocate a fixed 4K back buffer. Lowering the output size "
-                "does not shrink it and can make the game assert, so 4K is the default.",
+                "does not shrink it and can make the game assert, so 4K is the default "
+                "there. A Series S run draws at 1080p instead.",
+            )
+        )
+        group.add(
+            self.info_row(
+                "Console model",
+                "The game sizes its own memory from the console it believes it is running "
+                "on. Series X is told it has 10 GB of card memory for its own use, so a "
+                "card with less should run as Series S, which is told it has 8 GB and "
+                "draws at 1080p.",
             )
         )
         return page
@@ -586,6 +680,7 @@ class Launcher(Adw.Application):
             "threads": "Shader pre-warm threads",
             "language": "Language",
             "texture": "Texture detail",
+            "console": "Model",
         }
         index = row.get_selected()
         if not 0 <= index < len(keys):
@@ -608,6 +703,7 @@ class Launcher(Adw.Application):
             "threads": "One thread pins a single core and makes the start slow.",
             "language": "Menu, overlay and advisor text",
             "texture": "Coarser textures free card memory. Each level down takes about three quarters of it.",
+            "console": "What the game believes its hardware is.",
         }
         name = next((n for n, r in self.rows.items() if r is row), "")
         text = base.get(name, "")
@@ -624,6 +720,7 @@ class Launcher(Adw.Application):
             "threads": profiles.PRELOAD_THREADS,
             "language": profiles.LANGUAGES,
             "texture": profiles.TEXTURE_DETAIL,
+            "console": profiles.CONSOLE,
         }.get(name, {})
         entry = mapping.get(key)
         if isinstance(entry, dict):
@@ -714,6 +811,10 @@ class Launcher(Adw.Application):
             "NOCX_PRELOAD_THREADS": self.combo_key("threads", profiles.PRELOAD_THREADS),
             "NOCX_FRAME_GENERATION": "off",
             "NOCX_TEXTURE_DETAIL": self.combo_key("texture", profiles.TEXTURE_DETAIL),
+            # `nocx run --console series-s`. Written so a run started without
+            # the launcher (setup.sh, a script, the F10 menu) still gets the
+            # model the user chose.
+            "NOCX_CONSOLE": self.selected_console(),
             "NOCX_PERF_OVERLAY": "1" if self._switch("overlay") else None,
             "FSR4_UPGRADE": "1" if self._switch("fsr4") else None,
             "NOCX_XMA_PRIORITY": "1" if self._switch("audio") else None,
@@ -733,6 +834,21 @@ class Launcher(Adw.Application):
         row = self.rows.get(name)
         return bool(row.get_active()) if isinstance(row, Adw.SwitchRow) else False
 
+    def selected_quality(self) -> str | None:
+        """The key of the chosen quality preset, or None if the row is absent."""
+        return self.combo_key("quality", profiles.QUALITY)
+
+    def preset_ini(self) -> dict[str, str]:
+        """The chosen preset's own `settings.ini` block, minus the keys an env
+        var already decides. Empty when no preset is selected."""
+        key = self.selected_quality()
+        preset = profiles.QUALITY.get(key or "", {})
+        return {
+            name: value
+            for name, value in preset.get("ini", {}).items()
+            if name not in profiles.PRESET_INI_SKIP
+        }
+
     def apply(self) -> None:
         values = self.collect()
         for key, value in values.items():
@@ -748,7 +864,22 @@ class Launcher(Adw.Application):
         # (names there, fractions in NOCX_UPSCALER_SCALE).
         for key in profiles.INI_MIRROR:
             self.ini.set(key, "default")
+        # The quality preset's own keys: the title's graphics fields the layer
+        # exposes under `[untested]`. Before this they were defined in
+        # `profiles.QUALITY` and never written, so picking "Performance"
+        # reduced nothing. `PRESET_INI_SKIP` holds back the ones an env var
+        # already wins over.
+        written = self.preset_ini()
+        for key, value in written.items():
+            self.ini.set(key, value, profiles.PRESET_INI_SECTION)
         self.ini.save()
+        if self.status:
+            label = profiles.QUALITY.get(self.selected_quality() or "", {}).get("label", "Quality")
+            if written:
+                pairs = ", ".join(f"{k}={v}" for k, v in sorted(written.items()))
+                self.status.set_text(f"{label} preset wrote to settings.ini: {pairs}")
+            else:
+                self.status.set_text(f"{label} preset has no settings.ini keys of its own.")
 
     def on_reset(self, _button: Gtk.Button) -> None:
         for name, mapping in (
@@ -885,6 +1016,12 @@ class Launcher(Adw.Application):
         command = ["bash", str(self.install.run_script), "--no-tail"]
         if self.install.exe:
             command.append(str(self.install.exe))
+        # run.sh takes the game path first and passes everything after `--`
+        # to nocx.exe, which already has a --console flag the launcher never
+        # used. `--console series-s` is the clap value for Series S.
+        console = self.selected_console()
+        if console:
+            command += ["--", "--console", console.replace("_", "-")]
 
         def launch() -> None:
             try:

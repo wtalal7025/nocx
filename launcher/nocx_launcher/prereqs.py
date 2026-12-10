@@ -30,9 +30,131 @@ STEAM_ROOTS = (
     Path("/usr/local/share/Steam"),
 )
 
+OS_RELEASE = Path("/etc/os-release")
+
+# `ID` / `ID_LIKE` -> the package manager that family's packages come from.
+# `ID_LIKE` is the fallback when `ID` is a derivative (PikaOS is `ID_LIKE=debian`).
+FAMILY_BY_ID = {
+    "debian": "apt",
+    "ubuntu": "apt",
+    "linuxmint": "apt",
+    "pop": "apt",
+    "elementary": "apt",
+    "kali": "apt",
+    "raspbian": "apt",
+    "pika": "apt",
+    "fedora": "dnf",
+    "rhel": "dnf",
+    "centos": "dnf",
+    "rocky": "dnf",
+    "almalinux": "dnf",
+    "nobara": "dnf",
+    "arch": "pacman",
+    "manjaro": "pacman",
+    "endeavouros": "pacman",
+    "garuda": "pacman",
+    "cachyos": "pacman",
+    "opensuse": "zypper",
+    "opensuse-tumbleweed": "zypper",
+    "opensuse-leap": "zypper",
+    "sles": "zypper",
+}
+
+# Distros whose root filesystem is not writable by the package manager, so
+# `sudo <manager> install` cannot work no matter which manager is on PATH.
+# Each says how the system actually installs packages.
+IMMUTABLE_IDS = {
+    "bazzite": "rpm-ostree",
+    "fedora-silverblue": "rpm-ostree",
+    "fedora-kinoite": "rpm-ostree",
+    "fedora-iot": "rpm-ostree",
+    "fedora-astral": "rpm-ostree",
+    "steamos": "steamos",
+    "holoiso": "steamos",
+    "chimera": "apk",
+    "vanilla": "apk",
+}
+
+
+@dataclass(frozen=True)
+class Distro:
+    """What `/etc/os-release` says, and what it means for installing.
+
+    `family` is the package manager whose package names apply, or None when
+    the file names nothing this launcher knows.
+    """
+
+    id: str = ""
+    id_like: tuple[str, ...] = ()
+    pretty: str = ""
+    family: str | None = None
+    immutable: str | None = None
+    immutable_reason: str = ""
+
+
+def read_os_release(path: Path | None = None) -> dict[str, str]:
+    """`/etc/os-release` as a dict, or empty when it cannot be read."""
+    values: dict[str, str] = {}
+    try:
+        text = (path or OS_RELEASE).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return values
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, raw = line.partition("=")
+        values[key.strip()] = raw.strip().strip("\"'")
+    return values
+
+
+def detect_distro(path: Path | None = None) -> Distro:
+    """The running distro, from `/etc/os-release`.
+
+    The launcher used to pick a package manager by asking which one is on
+    PATH. That is wrong twice over: several are installed side by side on many
+    systems, and on an immutable distro the one on PATH cannot install
+    anything. The distro names its own family, so read that.
+
+    `path` is resolved at call time rather than as a default argument, so a
+    caller (or a check) can point it at another file without reimporting.
+    """
+    values = read_os_release(path)
+    ident = values.get("ID", "").lower()
+    id_like = tuple(part.lower() for part in values.get("ID_LIKE", "").split() if part)
+    pretty = values.get("PRETTY_NAME", "") or ident
+
+    family = FAMILY_BY_ID.get(ident)
+    if family is None:
+        for parent in id_like:
+            family = FAMILY_BY_ID.get(parent)
+            if family is not None:
+                break
+
+    immutable = IMMUTABLE_IDS.get(ident)
+    reason = ""
+    if immutable is None and Path("/run/ostree-booted").exists():
+        immutable = "rpm-ostree"
+        reason = "/run/ostree-booted exists, so the root filesystem is an ostree image."
+    elif immutable is not None:
+        reason = f"{pretty} is an immutable system: its package manager cannot write to the root filesystem."
+
+    return Distro(
+        id=ident,
+        id_like=id_like,
+        pretty=pretty,
+        family=family,
+        immutable=immutable,
+        immutable_reason=reason,
+    )
+
+
 # The package manager each distro family uses, and the packages that provide
 # each tool. The package names are the same across these families except
 # where noted; `None` means "no package, install it another way".
+#
+# This build supports AMD cards, so the Vulkan driver package is the Radeon
+# one on every family that splits it by vendor.
 PACKAGE_MANAGERS = {
     "apt": {
         "label": "Debian / Ubuntu / PikaOS",
@@ -42,7 +164,7 @@ PACKAGE_MANAGERS = {
             "umu-run": "umu-launcher",
             "winetricks": "winetricks",
             "vulkan": "mesa-vulkan-drivers",
-            "vulkaninfo": "mesa-vulkan-drivers",
+            "vulkaninfo": "vulkan-tools",
         },
     },
     "dnf": {
@@ -63,6 +185,7 @@ PACKAGE_MANAGERS = {
         "packages": {
             "umu-run": None,
             "winetricks": "winetricks",
+            # Arch splits the driver per vendor; this is the Radeon one.
             "vulkan": "vulkan-radeon",
             "vulkaninfo": "vulkan-tools",
         },
@@ -81,37 +204,86 @@ PACKAGE_MANAGERS = {
 }
 
 
-def detect_package_manager() -> str | None:
-    """The package manager on PATH, or None when none of them is.
+def detect_package_manager(path: Path | None = None) -> str | None:
+    """The package manager that applies to this distro, or None.
 
-    The launcher never guesses a command for a distro it cannot identify: it
-    shows the manual step instead.
+    Only what `/etc/os-release` names is trusted. A manager being installed
+    does not mean it is the one that owns the system: SteamOS ships pacman
+    and cannot use it, and a distro this launcher does not recognise is given
+    no command at all rather than a plausible one. It used to take the first
+    of apt/dnf/pacman/zypper found on PATH, which handed `sudo apt` to systems
+    where apt does not exist.
     """
-    for name in PACKAGE_MANAGERS:
-        if shutil.which(name):
-            return name
-    return None
+    distro = detect_distro(path)
+    if distro.immutable is not None:
+        # An immutable system may have a manager on PATH that cannot install;
+        # the family is still right for naming packages in a manual step.
+        return distro.family
+    return distro.family
 
 
-def package_for(tool: str) -> str | None:
+def package_for(tool: str, path: Path | None = None) -> str | None:
     """The package that provides `tool` on this distro, or None."""
-    manager = detect_package_manager()
+    manager = detect_package_manager(path)
     if manager is None:
         return None
     return PACKAGE_MANAGERS[manager]["packages"].get(tool)
 
 
-def install_command(packages: list[str]) -> str | None:
-    """The exact command that installs `packages`, or None when the distro is
-    unknown or one of the packages has no package name."""
-    manager = detect_package_manager()
+def install_command(packages: list[str], path: Path | None = None) -> str | None:
+    """The exact command that installs `packages`, or None when there is none.
+
+    None covers three cases the user must be told about rather than given a
+    command for: an unknown distro, a package with no name here, and an
+    immutable system whose package manager cannot write to the root.
+    """
+    distro = detect_distro(path)
+    if distro.immutable is not None:
+        return None
+    manager = detect_package_manager(path)
     if manager is None or not packages:
         return None
     spec = PACKAGE_MANAGERS[manager]
-    names = [spec["packages"].get(p) for p in packages]
+    names = [package_for(p, path) for p in packages]
     if any(name is None for name in names):
         return None
     return spec["install"].format(packages=" ".join(names))
+
+
+def manual_step(tool: str, path: Path | None = None) -> str:
+    """What to tell a user this launcher has no working command for."""
+    distro = detect_distro(path)
+    package = package_for(tool, path)
+    if distro.immutable == "rpm-ostree" and package:
+        return (
+            f"{distro.pretty} installs packages as a system layer, so the launcher "
+            f"cannot run it for you. Run `rpm-ostree install {package}` and reboot, "
+            "or install it from your software centre."
+        )
+    if distro.immutable == "steamos" and package:
+        return (
+            f"{distro.pretty} has a read-only system partition, so the launcher "
+            f"cannot install {package}. Use your software centre, or the Flatpak "
+            "build, rather than pacman."
+        )
+    if distro.immutable and package:
+        return f"{distro.pretty}: install {package} with {distro.immutable}, which the launcher cannot run for you."
+    if distro.immutable:
+        return f"{distro.immutable_reason} Install it from your software centre."
+    if distro.family is None:
+        return (
+            f"This system is not one the launcher recognises (ID={distro.id or 'unknown'}), "
+            "so it will not guess a package manager. Install it your own way."
+        )
+    if package is None:
+        return f"Your distro has no package name for this; install it your own way."
+    return f"Install {package} with your package manager."
+
+
+def _fix_or_manual(tool: str, packages: list[str]) -> tuple[str | None, str | None]:
+    """The command that installs `tool`, and what to say when there is none."""
+    command = install_command(packages)
+    return command, (None if command else manual_step(tool))
 
 
 @dataclass
@@ -207,15 +379,14 @@ def check_umu_run() -> Check:
     path = shutil.which("umu-run")
     if path:
         return Check("umu-run", "umu-run", True, "Found.", detail=path)
-    package = package_for("umu-run")
-    command = install_command(["umu-run"]) if package else None
+    command, manual = _fix_or_manual("umu-run", ["umu-run"])
     return Check(
         "umu-run",
         "umu-run",
         False,
         "Not installed. It starts the game with the right Proton runtime.",
         fix=command,
-        manual=None if command else "Install umu-launcher from your distro or https://github.com/Open-Wine-Components/umu-launcher",
+        manual=manual,
         needs_sudo=bool(command and command.startswith("sudo")),
     )
 
@@ -224,15 +395,14 @@ def check_winetricks() -> Check:
     path = shutil.which("winetricks")
     if path:
         return Check("winetricks", "winetricks", True, "Found.", detail=path)
-    package = package_for("winetricks")
-    command = install_command(["winetricks"]) if package else None
+    command, manual = _fix_or_manual("winetricks", ["winetricks"])
     return Check(
         "winetricks",
         "winetricks",
         False,
         "Not installed. It installs the DirectX compiler the game needs for ray tracing.",
         fix=command,
-        manual=None if command else "Install winetricks from your distro.",
+        manual=manual,
         needs_sudo=bool(command and command.startswith("sudo")),
     )
 
@@ -256,28 +426,29 @@ def check_gpu_driver() -> Check:
     """A real GPU through Vulkan, not a CPU rasteriser."""
     code, output = _run(["vulkaninfo", "--summary"])
     if code != 0 or not output:
+        command, manual = _fix_or_manual("vulkaninfo", ["vulkaninfo"])
         return Check(
             "gpu",
             "Graphics driver",
             False,
             "Could not read the graphics driver (vulkaninfo is missing or failed).",
-            fix=install_command(["vulkaninfo"]),
-            manual="Install your GPU's Vulkan driver, then log in again.",
-            needs_sudo=True,
+            fix=command,
+            manual=manual or "Install your GPU's Vulkan driver, then log in again.",
+            needs_sudo=bool(command and command.startswith("sudo")),
         )
     names = [line.split("=", 1)[1].strip() for line in output.splitlines() if line.strip().startswith("deviceName")]
     real = [n for n in names if n and "llvmpipe" not in n and "lavapipe" not in n]
     if real:
         return Check("gpu", "Graphics driver", True, "Found.", detail=real[0])
+    command, manual = _fix_or_manual("vulkan", ["vulkan"])
     return Check(
         "gpu",
         "Graphics driver",
         False,
         "Only a software renderer was found, so the game would run on the CPU.",
-        fix=install_command(["vulkan"]),
-        manual="Install your GPU's Vulkan driver (mesa-vulkan-drivers on Debian/Ubuntu), "
-        "then log in again.",
-        needs_sudo=True,
+        fix=command,
+        manual=manual or "Install your GPU's Vulkan driver, then log in again.",
+        needs_sudo=bool(command and command.startswith("sudo")),
     )
 
 
@@ -350,12 +521,17 @@ def install_plan(checks: list[Check]) -> list[tuple[str, str, bool]]:
     plan: list[tuple[str, str, bool]] = []
     packages = [c.key for c in checks if not c.passed and c.key in ("umu-run", "winetricks")]
     command = install_command(packages)
+    # No command means the launcher has no way to install here: an unknown
+    # distro, or an immutable one whose package manager cannot write to the
+    # root. It used to fall back to `apt` and show a command that could not
+    # work on the user's machine.
     if command:
-        spec = PACKAGE_MANAGERS[detect_package_manager() or "apt"]
-        if spec["refresh"]:
+        manager = detect_package_manager()
+        spec = PACKAGE_MANAGERS[manager] if manager else None
+        if spec and spec["refresh"]:
             plan.append(("Refresh the package list", spec["refresh"], True))
-        names = [spec["packages"][p] for p in packages]
-        plan.append(("Install " + ", ".join(names), command, True))
+        names = [package_for(p) for p in packages]
+        plan.append(("Install " + ", ".join(n for n in names if n), command, True))
     for check in checks:
         if check.passed or check.key in ("umu-run", "winetricks"):
             continue

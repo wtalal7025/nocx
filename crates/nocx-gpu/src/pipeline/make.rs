@@ -1231,6 +1231,10 @@ fn run_with_frame_budget(
         crate::copystat::C::PipelineWaitUs,
         started.elapsed().as_micros() as u64,
     );
+    // The wait itself, not what was waited for: the whole `f(left)` is time
+    // this thread did not spend on the frame's other work. This is the part a
+    // hitch is most often made of.
+    crate::hitch::add(crate::hitch::Part::PipelineWait, started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
 }
 
 fn wait(p: &Pending, frame: u64) {
@@ -1487,9 +1491,58 @@ fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
     is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
 }
 
+/// The draw a player's card hung at in a story mission's dive (two players' crash logs stopped at it); with it
+/// left out the dive played to its end. Left out on any AMD card by default. (Ported from upstream, GPL-3.0-or-later.)
+const AMD_DIVE: &str = "d36148c34da53e8c";
+
+/// The programs `NOCX_AMD_LEAVE_OUT` leaves out on an AMD card: unset or `default`, [`AMD_DIVE`]; `off` (or `0`,
+/// `none`), none; else a list of `default` and 16-digit hashes. A list without `default` replaces it.
+///
+/// Only the dive draw is ported. Upstream also leaves out two RX 9000 mesh programs
+/// (`06a8af4c912176a2`, `4cc64e0e379e2541`): those are workarounds for AMD's Windows driver compiler and the
+/// equivalent list is turned off under Wine, where RADV does not need it.
+fn amd_leave_out_list(value: Option<&str>) -> Vec<String> {
+    let value = value.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("default");
+    if matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "none") {
+        return Vec::new();
+    }
+    let mut list: Vec<String> = Vec::new();
+    for token in value.split(',').map(|t| t.trim().to_ascii_lowercase()) {
+        let adds: Vec<String> = match token.as_str() {
+            "default" => vec![AMD_DIVE.to_owned()],
+            h if h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()) => vec![token.clone()],
+            _ => continue,
+        };
+        for add in adds {
+            if !list.contains(&add) {
+                list.push(add);
+            }
+        }
+    }
+    list
+}
+
+/// [`amd_leave_out_list`] for this host: none on a card that is not AMD's.
+fn amd_leave_out() -> &'static [String] {
+    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    HASHES.get_or_init(|| {
+        if !crate::host::host().is_some_and(|h| h.is_amd()) {
+            return Vec::new();
+        }
+        let list = amd_leave_out_list(std::env::var("NOCX_AMD_LEAVE_OUT").ok().as_deref());
+        if !list.is_empty() {
+            tracing::info!(programs = ?list, "pipelines: AMD driver crash workarounds: these programs are left out (NOCX_AMD_LEAVE_OUT=off draws them)");
+        }
+        list
+    })
+}
+
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in NOCX_LEAVE_OUT");
+    }
+    if shaders.iter().any(|s| amd_leave_out().iter().any(|h| s.hash.eq_ignore_ascii_case(h))) {
+        return Some("AMD driver crash workaround (NOCX_AMD_LEAVE_OUT=off draws it)");
     }
     if amd_glass_left_out(shaders) {
         return Some("AMD amdxc64 breakable-glass prepass crash workaround (NOCX_AMD_GLASS_PREPASS=1 keeps it)");
@@ -1511,5 +1564,49 @@ mod tests {
         assert_eq!(parse_wait_budget(Some("invalid")), None);
         assert_eq!(parse_wait_budget(Some("8")), Some(Duration::from_millis(8)));
         assert_eq!(parse_wait_budget(Some(" 12 ")), Some(Duration::from_millis(12)));
+    }
+
+    #[test]
+    fn the_default_amd_list_is_the_dive_draw_alone() {
+        assert_eq!(amd_leave_out_list(None), vec![AMD_DIVE.to_owned()]);
+        assert_eq!(amd_leave_out_list(Some("")), vec![AMD_DIVE.to_owned()]);
+        assert_eq!(amd_leave_out_list(Some("default")), vec![AMD_DIVE.to_owned()]);
+        assert_eq!(amd_leave_out_list(Some(" DEFAULT ")), vec![AMD_DIVE.to_owned()]);
+    }
+
+    #[test]
+    fn the_amd_list_can_be_turned_off() {
+        for off in ["off", "0", "none", "OFF", " off "] {
+            assert_eq!(amd_leave_out_list(Some(off)), Vec::<String>::new(), "{off}");
+        }
+    }
+
+    #[test]
+    fn a_named_amd_list_replaces_the_default_and_can_keep_it() {
+        let own = "0123456789abcdef".to_owned();
+        assert_eq!(amd_leave_out_list(Some(&own)), vec![own.clone()]);
+        // `default` alongside a hash keeps both, in order, without repeating.
+        assert_eq!(amd_leave_out_list(Some("default,0123456789abcdef")), vec![AMD_DIVE.to_owned(), own]);
+        assert_eq!(amd_leave_out_list(Some("default,default")), vec![AMD_DIVE.to_owned()]);
+    }
+
+    #[test]
+    fn the_amd_list_ignores_what_is_not_a_hash() {
+        // A 16-digit non-hex token and a short one are both dropped.
+        assert_eq!(amd_leave_out_list(Some("zzzzzzzzzzzzzzzz")), Vec::<String>::new());
+        assert_eq!(amd_leave_out_list(Some("abc")), Vec::<String>::new());
+        // Unknown tokens do not turn the default back on.
+        assert_eq!(amd_leave_out_list(Some("abc,0123456789abcdef")), vec!["0123456789abcdef".to_owned()]);
+    }
+
+    /// The RX 9000 mesh programs are deliberately NOT in our default: they are
+    /// workarounds for AMD's Windows driver compiler, and under Wine RADV does
+    /// not need them.
+    #[test]
+    fn the_rx9000_mesh_programs_are_not_in_our_default() {
+        let list = amd_leave_out_list(None);
+        assert!(!list.iter().any(|h| h == "06a8af4c912176a2"));
+        assert!(!list.iter().any(|h| h == "4cc64e0e379e2541"));
+        assert_eq!(list.len(), 1);
     }
 }

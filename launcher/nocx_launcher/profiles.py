@@ -19,12 +19,81 @@ from __future__ import annotations
 # Series X is the reference picture. Series S is the cheaper one. Profile is
 # what we measure and recommend for a desktop card: our own upscaler at
 # native size with the title's anti-aliasing only, no ray tracing.
+#
+# The console model is not a quality preset. It is what the title believes its
+# hardware is, and the title sizes its own memory from it
+# (`crates/nocx-gpu/src/console.rs` `title_memory`, which
+# `crates/nocx-hle/src/modules/xmem.rs` turns into the limit it reports).
+# A card that cannot back the Series X figure must not be told it has it.
 
 CONSOLE_PROFILES = {
     "profile": "Profile",
     "series_x": "Series X",
     "series_s": "Series S",
 }
+
+# What each console model asks of the card, and what it reports to the title.
+# Both figures are read from `crates/nocx-gpu/src/console.rs`, not chosen here.
+CONSOLE = {
+    "series_x": {
+        "label": "Xbox Series X",
+        # `title_memory()` GPU-optimal, the part of the reported limit that
+        # the card's own memory has to back.
+        "gpu_optimal_mib": 10 * 1024,
+        "blurb": "Full 4K picture. Needs a card with 10 GB of memory or more.",
+        # A Series X build allocates a fixed 4K back buffer and can assert
+        # below that, so the output stays at the game's own 4K default.
+        "resolution": "default",
+    },
+    "series_s": {
+        "label": "Xbox Series S",
+        "gpu_optimal_mib": 0,
+        "blurb": "1080p picture for cards with less than 10 GB of memory.",
+        # `display_size()` in `crates/nocx-gpu/src/dxgi.rs` reports 3840x2160
+        # unless NOCX_RESOLUTION says otherwise, whatever the console model
+        # is. Without this, choosing Series S would still report a 4K display
+        # and cost exactly what Series X costs. 1080p is also the size stock
+        # Series S needs no UI memory pool patch for (`apps/nocx/src/hooks.rs`).
+        "resolution": "1920x1080",
+    },
+}
+
+# The GPU-optimal memory Series X tells the title it has, in MB. A card with
+# less than this cannot back the claim.
+SERIES_X_GPU_OPTIMAL_MB = CONSOLE["series_x"]["gpu_optimal_mib"]
+
+
+def console_for_vram(vram_mb: int) -> str | None:
+    """The console model a card of `vram_mb` should run as, or None.
+
+    The boundary is the layer's own number: Series X reports 10 GiB of
+    GPU-optimal memory to the title, and a card below that cannot hold it.
+
+    `None` means "not known" and is not the same as "smallest". `vram_mb` is
+    0 when the card's memory could not be read, and picking Series S for an
+    unreadable card would quietly downgrade every user whose driver does not
+    report memory. Callers must leave the choice to the user when it is None.
+    """
+    if vram_mb <= 0:
+        return None
+    return "series_x" if vram_mb >= SERIES_X_GPU_OPTIMAL_MB else "series_s"
+
+
+def console_note(key: str) -> str:
+    """One line on why a model is the right one for this card."""
+    entry = CONSOLE.get(key)
+    if entry is None:
+        return ""
+    if key == "series_x":
+        return (
+            f"The game is told it has {SERIES_X_GPU_OPTIMAL_MB // 1024} GB of card memory "
+            "for its own use and renders at 4K. On a card with less, it asks for memory "
+            "the card does not have."
+        )
+    return (
+        "The game is told it has 8 GB of card memory and renders at 1080p. "
+        "Use this on a card with less than 10 GB, or on any card that struggles at 4K."
+    )
 
 # Quality presets a non-technical user picks by name. Each maps to concrete
 # env + ini values. `fps_note` is shown in the launcher so the choice is
@@ -266,6 +335,7 @@ OWNED_ENV = (
     "NOCX_PRELOAD_THREADS",
     "NOCX_RESOLUTION",
     "NOCX_FRAME_RATE",
+    "NOCX_CONSOLE",
     "FSR4_UPGRADE",
     "FSR4_WATERMARK",
     "NOCX_XMA_PRIORITY",
@@ -287,3 +357,16 @@ INI_MIRROR = (
     "frame_rate",
     "scaling_mode",
 )
+
+# The section a preset's own graphics keys live in. They are the title's
+# fields whose effect on this host is not known (`Page::Untested` in
+# `nocx-game/src/settings.rs`), which the layer writes under `[untested]`.
+# Writing them under `[picture]` would put them where the layer does not
+# read them.
+PRESET_INI_SECTION = "untested"
+
+# Preset ini keys that must NOT be written, because an env var of the same
+# setting already wins over the file (`file.rs` says so in the key's own
+# comment: "NOCX_TEXTURE_DETAIL wins over it."). Writing the ini key as well
+# would leave two sources for one setting, and the ini one would be dead.
+PRESET_INI_SKIP = ("texture_detail",)

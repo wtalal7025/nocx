@@ -62,6 +62,23 @@ pub(crate) fn dir() -> Option<&'static PathBuf> {
     DIR.get()
 }
 
+/// Whether pipelines may be made from blobs kept on disk (`NOCX_PIPELINE_BLOBS=0`
+/// makes every pipeline anew).
+///
+/// Under Wine with RADV on RDNA2, pipelines made from disk blobs drew corrupted
+/// geometry and hung the GPU, where the same pipelines made anew did not (Warp's
+/// issue 732, `LARP_PIPELINE_BLOBS=0`). We claim RDNA 2 support, so the escape
+/// hatch exists. Only `0` turns it off: an empty or other value leaves it on, so
+/// a typo cannot silently disable the cache for everyone.
+fn blobs_wanted() -> bool {
+    static WANTED: OnceLock<bool> = OnceLock::new();
+    *WANTED.get_or_init(|| blobs_wanted_from(std::env::var("NOCX_PIPELINE_BLOBS").ok().as_deref()))
+}
+
+fn blobs_wanted_from(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| v.trim() == "0")
+}
+
 /// The entries' folder: one of its own with the GPU capture library in
 /// the process, which the host takes no other run's pipelines with
 /// (`crate::pix`), and under vkd3d-proton one for each host the blobs are
@@ -328,6 +345,9 @@ pub(crate) fn passed_over() -> bool {
 /// Whether the entry named `name` is queued for the writer or on disk at
 /// its full header's length (a damaged one is found when it is read).
 fn on_disk(name: &str) -> bool {
+    if !blobs_wanted() {
+        return false;
+    }
     if QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| q.contains_key(name)) {
         return true;
     }
@@ -346,6 +366,9 @@ enum Found {
 
 /// The entry named `name`: still in the writer's queue, or on disk.
 fn read(name: &str) -> Found {
+    if !blobs_wanted() {
+        return Found::Absent;
+    }
     if let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name)) {
         return Found::Blob(blob.clone());
     }
@@ -562,10 +585,22 @@ enum Job {
     Entry { name: String, blob: Arc<[u8]>, replace: bool },
     /// The list of the title's creations, and the counts' line after it.
     Created,
+    /// Idle spare heaps past their timeout ([`crate::heaps::release_idle`]):
+    /// the release drops a heap, so it must not run on the submission thread.
+    TrimIdleHeaps,
 }
+
+/// A trim job is queued and not yet run: the sweep must not queue another.
+static TRIM_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Hands `blob` to the writer.
 fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
+    // With blobs off there is nothing to read back, so nothing is kept either:
+    // a run that found the cache harmful must not leave the same entries for
+    // the next one.
+    if !blobs_wanted() {
+        return;
+    }
     QUEUED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -616,6 +651,12 @@ fn send(job: Job) -> bool {
                     Job::Created => {
                         save_created();
                         say("a save of the list");
+                    }
+                    Job::TrimIdleHeaps => {
+                        let now = crate::host::now_ms();
+                        let available = crate::host::available_physical_ram();
+                        crate::heaps::release_idle(now, available);
+                        TRIM_PENDING.store(false, Relaxed);
                     }
                 }
             }
@@ -677,6 +718,10 @@ pub(crate) fn save_soon() {
     static LAST: AtomicU64 = AtomicU64::new(0);
     static WRITTEN: AtomicU64 = AtomicU64::new(0);
     let now = crate::host::now_ms();
+    // Host sweeps once per second; coalesce so at most one trim job is queued.
+    if crate::heaps::may_have_spare() && !TRIM_PENDING.swap(true, Relaxed) && !send(Job::TrimIdleHeaps) {
+        TRIM_PENDING.store(false, Relaxed);
+    }
     if now < LAST.load(Relaxed) + 20_000 {
         return;
     }

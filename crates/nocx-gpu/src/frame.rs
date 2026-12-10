@@ -135,6 +135,8 @@ pub(crate) extern "system" fn wait(
     let origin = kind == ORIGIN;
     let (mut tick, mut wait) = next_tick(kind);
     let limit = Duration::from_millis(u64::from(timeout_ms));
+    // What a frame's wait cost, hitch attribution: from here to the return.
+    let hitch_began = std::time::Instant::now();
     // A poll: its time is up before the clock's next tick can come.
     let _timed = crate::framewaits::call(if limit < clock_interval() {
         crate::framewaits::Call::EventPoll
@@ -191,6 +193,12 @@ pub(crate) extern "system" fn wait(
         wait_us = wait.as_micros() as u64,
         frame = current(),
         "frame wait: returned"
+    );
+    // The time this wait held the title's thread, whether it slept or was
+    // answered at once.
+    crate::hitch::add(
+        crate::hitch::Part::FrameEvent,
+        hitch_began.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
     );
     hr
 }

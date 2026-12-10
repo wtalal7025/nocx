@@ -15,11 +15,34 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-gi.require_version("Vte", "3.91")
 
-from gi.repository import Adw, Gdk, GLib, Gtk, Pango, Vte  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from . import diag, prereqs  # noqa: E402
+
+# Vte is the GTK 4 terminal widget. It is used only to show command output and
+# to let `sudo` prompt for a password in place. It is NOT a hard requirement:
+# several distributions do not ship the 3.91 typelib, and requiring it made the
+# whole launcher fail to import on a correctly installed system (a Bazzite user
+# followed the README and could not start the launcher at all). Without Vte the
+# page falls back to a plain text view and the install commands are shown for
+# the user to run in their own terminal.
+try:
+    gi.require_version("Vte", "3.91")
+    from gi.repository import Vte  # noqa: E402
+
+    HAVE_VTE = True
+except (ValueError, ImportError):
+    Vte = None  # type: ignore[assignment]
+    HAVE_VTE = False
+
+# What the page tells the user when Vte is missing, so the missing output pane
+# is explained rather than looking broken.
+NO_VTE_NOTE = (
+    "This system does not have the VTE terminal library (vte-3.91), so command "
+    "output cannot be shown here. Everything else works: press 'Install packages' "
+    "to see the exact commands, then run them in your own terminal."
+)
 
 # The terminal sits in a plain card, so without this the first column of
 # output touches the card's edge and the last column hides under the
@@ -99,7 +122,11 @@ class PrereqPage:
         self.checks: list[prereqs.Check] = []
         self.rows: dict[str, Adw.ActionRow] = {}
         self.icons: dict[str, Gtk.Image] = {}
-        self.terminal: Vte.Terminal | None = None
+        self.terminal: "Vte.Terminal | None" = None
+        # The plain-text stand-in used when Vte is missing. Either this or
+        # `terminal` holds the output; the other stays None.
+        self.fallback: Gtk.TextView | None = None
+        self.fallback_buffer: Gtk.TextBuffer | None = None
         self.review: Gtk.Box | None = None
         self.review_body: Gtk.Box | None = None
         self.install_button: Gtk.Button | None = None
@@ -182,7 +209,12 @@ class PrereqPage:
 
         row = Adw.ActionRow()
         row.set_title("Install packages")
-        row.set_subtitle("Shows the exact commands first. Press twice to run them.")
+        if HAVE_VTE:
+            row.set_subtitle("Shows the exact commands first. Press twice to run them.")
+        else:
+            # No terminal to run them in, so the button only ever shows the
+            # commands. Saying "press twice to run them" would be false.
+            row.set_subtitle("Shows the exact commands to run in your own terminal.")
         self.install_button = Gtk.Button(label="Install packages")
         self.install_button.set_valign(Gtk.Align.CENTER)
         self.install_button.add_css_class("suggested-action")
@@ -196,7 +228,10 @@ class PrereqPage:
         self.review.set_visible(False)
         review_group = Adw.PreferencesGroup()
         review_group.set_title("Review before running")
-        review_group.set_description("These commands will run in the terminal below.")
+        if HAVE_VTE:
+            review_group.set_description("These commands will run in the terminal below.")
+        else:
+            review_group.set_description("Run these in your own terminal, then press 'Check again'.")
         review_group.add(self.review)
         page.add(review_group)
         self.review_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -204,28 +239,47 @@ class PrereqPage:
 
         terminal_group = Adw.PreferencesGroup()
         terminal_group.set_title("Output")
-        terminal_group.set_description("What the commands print, as they run.")
+        if HAVE_VTE:
+            terminal_group.set_description("What the commands print, as they run.")
+        else:
+            terminal_group.set_description(NO_VTE_NOTE)
         page.add(terminal_group)
 
-        self.terminal = Vte.Terminal()
-        self.terminal.set_scrollback_lines(5000)
-        # An explicit monospace size: `set_font(None)` leaves a proportional
-        # ~14.7px font, which made command output wrap unevenly.
-        self.terminal.set_font(Pango.FontDescription("monospace 11"))
-        self.terminal.set_input_enabled(False)
-        self.terminal.set_cursor_blink_mode(Vte.CursorBlinkMode.OFF)
-        self.terminal.set_hexpand(True)
-        self.terminal.set_vexpand(True)
-        # Re-wrapping stays ON. Turning it off looks tidier while the window
-        # keeps one size, but every line then keeps the wrap point it was fed
-        # at, so a resize leaves a mix of differently broken lines. With it
-        # on, all of the output reflows to the current width together.
-        # The dark background comes from the CSS class; the padding is left to
-        # the stylesheet too, so the two do not stack into double spacing.
-        self.terminal.add_css_class("nocx-prereq-terminal")
+        if HAVE_VTE:
+            self.terminal = Vte.Terminal()
+            self.terminal.set_scrollback_lines(5000)
+            # An explicit monospace size: `set_font(None)` leaves a proportional
+            # ~14.7px font, which made command output wrap unevenly.
+            self.terminal.set_font(Pango.FontDescription("monospace 11"))
+            self.terminal.set_input_enabled(False)
+            self.terminal.set_cursor_blink_mode(Vte.CursorBlinkMode.OFF)
+            self.terminal.set_hexpand(True)
+            self.terminal.set_vexpand(True)
+            # Re-wrapping stays ON. Turning it off looks tidier while the window
+            # keeps one size, but every line then keeps the wrap point it was fed
+            # at, so a resize leaves a mix of differently broken lines. With it
+            # on, all of the output reflows to the current width together.
+            # The dark background comes from the CSS class; the padding is left to
+            # the stylesheet too, so the two do not stack into double spacing.
+            self.terminal.add_css_class("nocx-prereq-terminal")
+            output = self.terminal
+        else:
+            # A read-only monospace text view: the same dark card, no terminal
+            # emulation and no in-place `sudo` prompt. It keeps the page usable
+            # so the checks and the review panel still work.
+            self.fallback = Gtk.TextView()
+            self.fallback.set_editable(False)
+            self.fallback.set_cursor_visible(False)
+            self.fallback.set_monospace(True)
+            self.fallback.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            self.fallback.set_hexpand(True)
+            self.fallback.set_vexpand(True)
+            self.fallback.add_css_class("nocx-prereq-terminal")
+            self.fallback_buffer = self.fallback.get_buffer()
+            output = self.fallback
 
         scroller = Gtk.ScrolledWindow()
-        scroller.set_child(self.terminal)
+        scroller.set_child(output)
         # No horizontal scrollbar: nothing can exceed the width now, and a
         # permanent bar on the right is what made the output look uneven.
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -267,7 +321,8 @@ class PrereqPage:
 
         Read from the terminal once it has been allocated, minus the indent
         the line is written with, so a path is shortened to fit the window
-        instead of being clipped by it.
+        instead of being clipped by it. The text-view fallback has no column
+        grid, so it keeps the fixed fallback width.
         """
         if self.terminal is None:
             return LINE_WIDTH - INDENT
@@ -277,11 +332,13 @@ class PrereqPage:
         return columns - INDENT
 
     def write(self, text: str) -> None:
-        if self.terminal is None:
-            return
         # Real output replaces the idle hint, so the two never overlap.
         self.hide_hint()
-        self.terminal.feed(text.encode("utf-8"))
+        if self.terminal is not None:
+            self.terminal.feed(text.encode("utf-8"))
+            return
+        if self.fallback_buffer is not None:
+            self.fallback_buffer.insert(self.fallback_buffer.get_end_iter(), text)
 
     def run_in_terminal(self, command: str, on_done) -> None:
         """Run `command` through the shell so `sudo` can prompt in the
@@ -291,8 +348,17 @@ class PrereqPage:
         user_data); the exit status is the fourth argument. A failure to
         start arrives as `error`, and a command that could not be started
         must not be reported as having run.
+
+        Without Vte there is no terminal to prompt in, so the command is not
+        run here: it is written out for the user to run themselves. Reporting
+        success would be a lie, so `on_done` gets a non-zero status.
         """
         if self.terminal is None:
+            self.write(
+                f"\nThis system has no VTE terminal, so this was not run here:\n"
+                f"    $ {command}\n"
+                "Run it in your own terminal, then press 'Check again'.\n"
+            )
             on_done(1)
             return
         argv = ["/bin/sh", "-lc", command]
@@ -467,15 +533,24 @@ class PrereqPage:
             self.review_body.append(box)
 
         self.review.set_visible(True)
-        self.armed = True
-        self.install_button.set_label("Run these commands")
-        self.install_button.add_css_class("destructive-action")
+        if HAVE_VTE:
+            self.armed = True
+            self.install_button.set_label("Run these commands")
+            self.install_button.add_css_class("destructive-action")
+        else:
+            # Never armed: there is nothing to run them in. The button keeps
+            # its label so a second press just re-shows this panel.
+            self.armed = False
+            self.install_button.set_label("Install packages")
         self.write("\n--- review ---\n")
         for what, command, sudo in plan:
             self.write(f"  {what}\n    $ {command}\n")
         for check in manual:
             self.write(f"  {check.title}: {check.manual}\n")
-        self.write("\nPress 'Run these commands' to run them, or 'Check again' to cancel.\n")
+        if HAVE_VTE:
+            self.write("\nPress 'Run these commands' to run them, or 'Check again' to cancel.\n")
+        else:
+            self.write("\nRun these in your own terminal, then press 'Check again'.\n")
 
     def run_plan(self) -> None:
         plan = prereqs.install_plan(self.checks)

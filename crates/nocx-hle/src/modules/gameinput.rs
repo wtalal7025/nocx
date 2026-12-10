@@ -858,10 +858,14 @@ impl State {
             }))
         });
         self.update(devices, FALLBACK, fallback, now, &mut events);
-        // Controller only: the title is given no keyboard. Its own keyboard support took the keyboard as the device
-        // in use beside the pad and drove vehicles from it (a car crept forward on RT, a bicycle only reversed).
-        let keys = if mouse::controls_mode() == mouse::ControlsMode::Pad { Vec::new() } else { keys };
-        self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+        // The title's own keyboard support takes the keyboard as the device in use beside the pad and then drives
+        // vehicles from it (RT did nothing, a car crept forward, a bicycle only reversed). Controller only: never
+        // given; otherwise withheld while the pad is in use, and reconnected with the next key press.
+        static LAST_PAD: AtomicU64 = AtomicU64::new(0);
+        static LAST_KEY: AtomicU64 = AtomicU64::new(0);
+        let pad_pressed = pads.iter().flatten().any(PadState::pressed);
+        let keyboard = keyboard_value(mouse::controls_mode(), any_pad, pad_pressed, now, keys, &LAST_PAD, &LAST_KEY);
+        self.update(devices, KEYBOARD, keyboard, now, &mut events);
         events
     }
 
@@ -1504,6 +1508,37 @@ pub(crate) fn module() -> HleModule {
     }
 }
 
+/// Decides what the title sees on the virtual `KEYBOARD` device for this poll.
+///
+/// `Auto` withholds the keyboard while the pad is the device in use and gives
+/// it back with the next key press. A title that sees the keyboard beside an
+/// active pad takes it as the device in use and drives vehicles from it (RT
+/// does nothing, a car creeps forward, a bicycle only reverses).
+fn keyboard_value(
+    mode: mouse::ControlsMode,
+    any_pad: bool,
+    pad_pressed: bool,
+    now: u64,
+    keys: Vec<KeyState>,
+    last_pad: &AtomicU64,
+    last_key: &AtomicU64,
+) -> Option<Value> {
+    if pad_pressed {
+        last_pad.store(now, Ordering::Relaxed);
+    }
+    if !keys.is_empty() {
+        last_key.store(now, Ordering::Relaxed);
+    }
+    match mode {
+        mouse::ControlsMode::Pad => None,
+        mouse::ControlsMode::Mnk => Some(Value::Keys(keys)),
+        mouse::ControlsMode::Auto => {
+            let pad_in_use = any_pad && last_pad.load(Ordering::Relaxed) > last_key.load(Ordering::Relaxed);
+            (!pad_in_use).then_some(Value::Keys(keys))
+        }
+    }
+}
+
 /// Host input: XInput pads, the keyboard while our process has focus.
 mod host {
     use std::time::{Duration, Instant};
@@ -1780,5 +1815,64 @@ mod menu_share {
             return 0;
         }
         MENU_BUTTONS
+    }
+}
+
+#[cfg(test)]
+mod keyboard_value_tests {
+    use super::*;
+
+    fn key_a() -> KeyState {
+        KeyState { scan_code: 0x1E, code_point: b'a' as u32, virtual_key: b'A', dead_key: false }
+    }
+
+    #[test]
+    fn pad_mode_never_connects_keyboard() {
+        let lp = AtomicU64::new(0);
+        let lk = AtomicU64::new(0);
+        assert!(keyboard_value(mouse::ControlsMode::Pad, true, false, 10, vec![key_a()], &lp, &lk).is_none());
+    }
+
+    #[test]
+    fn mnk_mode_keeps_keyboard_even_when_pad_pressed() {
+        let lp = AtomicU64::new(0);
+        let lk = AtomicU64::new(0);
+        assert!(keyboard_value(mouse::ControlsMode::Mnk, true, true, 10, Vec::new(), &lp, &lk).is_some());
+        assert!(keyboard_value(mouse::ControlsMode::Mnk, true, true, 20, vec![key_a()], &lp, &lk).is_some());
+    }
+
+    #[test]
+    fn auto_mode_withholds_keyboard_while_pad_active_and_reconnects_on_key() {
+        let lp = AtomicU64::new(0);
+        let lk = AtomicU64::new(0);
+        // Initially connected.
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, false, 10, Vec::new(), &lp, &lk).is_some());
+        // Pad input disconnects keyboard and keeps it disconnected when stick returns to rest.
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, true, 20, Vec::new(), &lp, &lk).is_none());
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, false, 30, Vec::new(), &lp, &lk).is_none());
+        // Any key reconnects it, and key release stays connected.
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, false, 40, vec![key_a()], &lp, &lk).is_some());
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, false, 50, Vec::new(), &lp, &lk).is_some());
+        // Pressing pad again disconnects it again.
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, true, 60, Vec::new(), &lp, &lk).is_none());
+    }
+
+    /// Without a pad connected there is nothing to arbitrate against, so the
+    /// keyboard stays given even after an earlier pad press set `LAST_PAD`.
+    #[test]
+    fn auto_mode_without_a_pad_keeps_keyboard() {
+        let lp = AtomicU64::new(0);
+        let lk = AtomicU64::new(0);
+        assert!(keyboard_value(mouse::ControlsMode::Auto, false, true, 10, Vec::new(), &lp, &lk).is_some());
+        assert!(keyboard_value(mouse::ControlsMode::Auto, false, false, 20, Vec::new(), &lp, &lk).is_some());
+    }
+
+    /// A pad press at the same poll time as a key press must not withhold the
+    /// keyboard: `>` is strict, so the key wins the tie.
+    #[test]
+    fn auto_mode_key_at_the_same_instant_wins_the_tie() {
+        let lp = AtomicU64::new(0);
+        let lk = AtomicU64::new(0);
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, true, 10, vec![key_a()], &lp, &lk).is_some());
     }
 }

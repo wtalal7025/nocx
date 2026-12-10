@@ -29,10 +29,15 @@ mod byteviews;
 mod pix;
 mod made;
 mod heaps;
+mod memory_saver;
 mod sparse;
 pub mod cardmem;
 mod hostmem;
 mod poolheap;
+/// The small host copies packed into heaps they share.
+mod copyheaps;
+/// Host copies of memory the GPU owns, placed in heaps shared by many.
+mod ownedslab;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
@@ -123,6 +128,7 @@ mod texture;
 mod titleviews;
 pub mod planes;
 mod stall;
+mod hitch;
 pub mod streamed;
 pub mod tablefill;
 mod vmcalls;

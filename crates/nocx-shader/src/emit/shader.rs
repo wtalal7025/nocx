@@ -183,6 +183,10 @@ pub const USER_QUAD_MASK: u32 = 0x109;
 pub(crate) mod flags {
     pub const RAW_BUFFERS: u64 = 1 << 4;
     pub const DOUBLES: u64 = 1 << 2;
+    /// 16-bit types present, as native 16-bit operations
+    /// (`crate::emit::OPT_NATIVE_F16`): LowPrecisionPresent and
+    /// UseNativeLowPrecision; `SFI0` Native16BitOps.
+    pub const NATIVE_16BIT: u64 = 1 << 5 | 1 << 23;
     /// ForceEarlyDepthStencil (no `SFI0` bit).
     pub const EARLY_DEPTH: u64 = 1 << 3;
     pub const STENCIL_REF: u64 = 1 << 11;
@@ -444,7 +448,25 @@ impl Shader {
         // project's pull requests 526 and 542 measured the same on an RTX
         // 5090). Clamped, the access is still past every host buffer, which
         // is bounded as before.
-        let bounded: Vec<V>;
+        // An f16's bits widened to f32 (`legacyF16ToF32`) as the bits'
+        // `half` extended (`fpext`), where the host runs native 16-bit
+        // operations (`crate::emit::OPT_F16_WIDEN`): the same value for
+        // every half (a NaN stays a NaN), and the host's compiler sees the
+        // `half`, so `fptrunc(op(fpext a, fpext b))` can be its 16-bit op.
+        if opcode == 131
+            && args.len() == 1
+            && self.m.type_of(args[0]) == self.t.i32
+            && super::shader_opt() & super::OPT_F16_WIDEN != 0
+            && super::native_f16()
+        {
+            let (half, i16t) = (self.m.half(), self.m.int(16));
+            let bits = self.m.cast(block, super::bitcode::Cast::Trunc, args[0], i16t);
+            let h = self.m.cast(block, super::bitcode::Cast::Bitcast, bits, half);
+            self.flags |= flags::NATIVE_16BIT;
+            return self.m.cast(block, super::bitcode::Cast::FpExt, h, ret);
+        }
+        let mut bounded_stack = [V::Const(0); 16];
+        let bounded_heap: Vec<V>;
         let args = match opcode {
             // rawBufferLoad, rawBufferStore: bytes. bufferLoad, bufferStore:
             // elements of at most 16 bytes. atomicCompareExchange, atomicBinOp:
@@ -456,25 +478,36 @@ impl Shader {
                 if args.len() > at && self.m.type_of(args[at]) == i32t {
                     let last = self.m.i32(most);
                     let v = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[args[at], last]);
-                    let mut all = args.to_vec();
-                    all[at] = v;
-                    bounded = all;
-                    &bounded[..]
+                    if args.len() <= bounded_stack.len() {
+                        bounded_stack[..args.len()].copy_from_slice(args);
+                        bounded_stack[at] = v;
+                        &bounded_stack[..args.len()]
+                    } else {
+                        let mut all = args.to_vec();
+                        all[at] = v;
+                        bounded_heap = all;
+                        &bounded_heap[..]
+                    }
                 } else {
                     args
                 }
             }
             _ => args,
         };
-        let mut params = vec![self.t.i32];
-        params.extend(args.iter().map(|&a| self.m.type_of(a)));
-        let fty = self.m.func_ty(ret, params);
-        self.m.ptr(fty);
-        let f = self
-            .m
-            .function(&format!("dx.op.{name}"), fty, Some(attr), false);
-        let mut all = vec![self.m.i32(opcode)];
-        all.extend(args);
+        let f = if let Some(f) = self.m.existing_dx_op(name, ret, self.t.i32, args) {
+            f
+        } else {
+            let mut params = Vec::with_capacity(1 + args.len());
+            params.push(self.t.i32);
+            params.extend(args.iter().map(|&a| self.m.type_of(a)));
+            let fty = self.m.func_ty(ret, params);
+            self.m.ptr(fty);
+            self.m
+                .function(&format!("dx.op.{name}"), fty, Some(attr), false)
+        };
+        let mut all = Vec::with_capacity(1 + args.len());
+        all.push(self.m.i32(opcode));
+        all.extend_from_slice(args);
         self.m.call(block, f, all)
     }
 
@@ -1149,6 +1182,9 @@ impl Shader {
         }
         if self.flags & flags::RAYTRACING_TIER_1_1 != 0 {
             features |= 0x10_0000;
+        }
+        if self.flags & flags::NATIVE_16BIT != 0 {
+            features |= 0x4_0000;
         }
         let sfi0 = features.to_le_bytes();
         let isg1 = container::signature(&self.inputs, true);

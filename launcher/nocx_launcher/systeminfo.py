@@ -56,7 +56,12 @@ class Install:
     exe: Path | None = None
     settings_ini: Path | None = None
     title_id: str = ""
+    # What stops Play. Only things the launcher cannot start without.
     missing: list[str] = field(default_factory=list)
+    # Things worth saying that do not stop Play. A file the game writes itself
+    # on its first run belongs here: demanding it would ask the user to
+    # produce the thing the game has to produce.
+    notes: list[str] = field(default_factory=list)
     # Every path discovery looked at, in order, so a failed search can say
     # where it looked instead of only that it failed.
     tried: list[str] = field(default_factory=list)
@@ -111,13 +116,7 @@ def detect_gpu() -> Gpu:
             continue
         name = _card_name(device)
         # Prefer a card with real memory over llvmpipe.
-        vram = 0
-        vram_file = device / "mem_info_vram_total"
-        if vram_file.exists():
-            try:
-                vram = int(_read(vram_file)) // (1024 * 1024)
-            except ValueError:
-                vram = 0
+        vram = _vram_mb(device)
         candidate = Gpu(
             name=name or "Unknown",
             vendor_id=vendor,
@@ -128,6 +127,23 @@ def detect_gpu() -> Gpu:
         if gpu.vendor_id == "" or (vram > gpu.vram_mb):
             gpu = candidate
     return gpu
+
+
+def _vram_mb(device: Path) -> int:
+    """The card's own memory in MB, or 0 when it cannot be read.
+
+    This build supports AMD cards, and `amdgpu` is the driver that reports a
+    card's memory in `/sys`. A card that does not expose it yields 0, which
+    means "not known" and never "none": the console row treats 0 as a reason
+    to leave the choice to the user rather than pick the smaller model.
+    """
+    for name in ("mem_info_vram_total", "mem_info_vis_vram_total"):
+        value = _read(device / name)
+        if value.isdigit():
+            mb = int(value) // (1024 * 1024)
+            if mb > 0:
+                return mb
+    return 0
 
 
 def _driver_for(device: Path) -> str:
@@ -284,7 +300,13 @@ def find_install(exe_hint: str | None = None) -> Install:
         )
         return install
 
-    # The title id directory holds settings.ini.
+    # The title id directory holds settings.ini. That file is written by the
+    # layer when the title starts (`crates/nocx-hle/src/settings.rs` `load`),
+    # so its absence on a fresh install is expected and is not a reason to
+    # refuse to start: refusing made the first run impossible, because the
+    # only thing that creates the file is the run the launcher blocked.
+    # `title_id_from_manifest` reads the id from the game's own manifest, so
+    # the Saves tab still works before the first run.
     data = DATA_DIR / "data"
     if data.is_dir():
         for entry in sorted(data.iterdir()):
@@ -294,7 +316,10 @@ def find_install(exe_hint: str | None = None) -> Install:
                 install.title_id = entry.name
                 break
     if install.settings_ini is None:
-        install.missing.append("settings.ini for the game was not found (has it been run once?)")
+        install.notes.append(
+            "settings.ini does not exist yet. The game writes it with its defaults "
+            "the first time it starts, so there is nothing to do."
+        )
 
     # The user's own choice wins over anything discovered below.
     chosen = saved_game_exe()

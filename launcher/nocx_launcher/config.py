@@ -127,6 +127,16 @@ class IniFile:
         if found:
             self.lines[found[0]] = f"{key} = {value}"
             return
+        # The key is in another section. Appending a second copy here would
+        # make the layer's parser take the later line (`rposition`) and so
+        # override the section that owns the key - the reason a preset key is
+        # never written twice. Refuse instead of creating a duplicate.
+        elsewhere = self._find(key, None)
+        if elsewhere is not None:
+            raise ValueError(
+                f"{key} is in another section of {self.path.name}; "
+                f"writing it under [{section}] would duplicate it"
+            )
         # Key absent from this build's file: append it under its section so a
         # newer layer option is still settable.
         insert_at = len(self.lines)

@@ -1607,6 +1607,13 @@ struct Store {
     going: VecDeque<(u64, u64, u64)>,
     /// The frame of the last look at the card's memory ([`Store::trim`]).
     looked: u64,
+    /// The ceiling on `kept_bytes` for this frame ([`kept_limit`]); 0 keeps
+    /// nothing.
+    limit: u64,
+    /// How many times the reachability floor held a drop back, and how many
+    /// bytes it kept that v1 would have dropped.
+    floor_held: u64,
+    floor_bytes: u64,
 }
 
 impl Store {
@@ -1687,22 +1694,30 @@ impl Store {
     /// not have gone yet count as free). With no budget reported, nothing
     /// is kept. Looked at once a frame, at the first call of it: a frame
     /// keeps tens of textures and sends tens of submissions.
+    ///
+    /// The ceiling ([`kept_limit`]) is enforced at every keep, not only at
+    /// the first look of a frame, because a frame can keep tens of textures.
+    /// The budget's own ask then still applies on top of it.
     fn trim(&mut self) {
         if self.kept.is_empty() {
             return;
         }
         let frame = crate::frame::current();
         if self.looked == frame {
+            self.trim_to_limit(frame);
             return;
         }
         self.looked = frame;
-        let Some(f) = crate::cardmem::figures() else {
-            premise(KEPT_NO_BUDGET, || "the system reports no budget for the card's memory: nothing is kept".into());
-            while self.drop_oldest(frame).is_some() {}
-            return;
-        };
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
+        let Some(f) = crate::cardmem::figures() else {
+            premise(KEPT_NO_BUDGET, || "the system reports no budget for the card's memory: nothing is kept".into());
+            self.limit = 0;
+            self.trim_to_limit(frame);
+            return;
+        };
+        self.limit = kept_limit(f.target(), kept_cap());
+        self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = (f.used + f.reserve()).saturating_sub(f.target());
         if asked == 0 {
@@ -1713,6 +1728,42 @@ impl Store {
         while free < asked {
             let Some(bytes) = self.drop_oldest(frame) else { break };
             free += bytes;
+        }
+    }
+
+    /// Drops until `kept_bytes` is within `limit`. With the reachability
+    /// floor on ([`trim_floor`]), a drop that would take the store under the
+    /// floor is held back, so an unreachable ask cannot empty a store whose
+    /// bytes the system has not given back yet.
+    fn trim_to_limit(&mut self, frame: u64) {
+        let floor = trim_floor(self.limit, kept_floor());
+        let held_before = self.floor_held;
+        while self.limit == 0 || self.kept_bytes > self.limit {
+            let Some((_, name)) = self.kept.iter().next().map(|(t, n)| (*t, n.clone())) else { break };
+            let Some(bytes) = self.by_name.get(&name).map(|s| s.bytes) else { break };
+            if !may_drop(self.limit, floor, self.kept_bytes, bytes) {
+                // The next drop would cross the floor: stop here and say so.
+                self.floor_held += 1;
+                self.floor_bytes += self.kept_bytes.saturating_sub(floor);
+                break;
+            }
+            if self.drop_oldest(frame).is_none() {
+                break;
+            }
+        }
+        // The floor held a drop back this time: say so, with what it kept.
+        // Without this the counters are unreachable from a log, and the
+        // question "was the store actually thrashing" cannot be answered.
+        if self.floor_held != held_before {
+            tracing::debug!(
+                frame,
+                limit_mb = self.limit >> 20,
+                floor_mb = floor >> 20,
+                kept_mb = self.kept_bytes >> 20,
+                kept_over_floor_mb = self.floor_bytes >> 20,
+                times_held = self.floor_held,
+                "kept mip textures: the reachability floor held a drop back"
+            );
         }
     }
 
@@ -1729,6 +1780,85 @@ impl Store {
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
         Some(s.bytes)
     }
+}
+
+/// An explicit launch limit takes precedence over the target-based ceiling.
+/// (Ported from Warp 1.2.0 `larp-gpu/src/mips.rs:1742`, GPL-3.0-or-later.)
+///
+/// One twenty-fourth of the card's target, bounded between 128 and 512 MiB.
+/// The bound matters in both directions: a small card must not keep a store
+/// that crowds its budget, and a large one must not keep so much that a
+/// dropped texture's heap stays half-occupied.
+fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
+    cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
+}
+
+/// `NOCX_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
+/// `0` keeps nothing.
+fn kept_cap() -> Option<u64> {
+    static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        let cap = parse_kept_cap(std::env::var("NOCX_KEPT_MIPS_MB").ok().as_deref());
+        if let Some(bytes) = cap {
+            tracing::info!(mb = bytes >> 20, "kept mip levels: no more than this kept (NOCX_KEPT_MIPS_MB)");
+        }
+        cap
+    })
+}
+
+fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
+    let mb: u64 = value?.trim().parse().ok()?;
+    Some(mb.min(1 << 20) << 20)
+}
+
+/// The bytes [`Store::trim_to_limit`] will not drop below: a quarter of the
+/// ceiling, so a trim cannot empty a store whose freed bytes the system has
+/// not returned yet.
+///
+/// Our addition, not Warp's: v1 had no floor, so an unreachable ask emptied
+/// the whole kept store. Dropping a kept texture frees a piece inside its
+/// heap, and a heap returns to the system only when fully empty, so `used`
+/// does not fall - the store was emptied every frame and everything was
+/// re-made and re-uploaded. `0` (the floor disabled) is v1.
+fn trim_floor(limit: u64, floor: Option<u64>) -> u64 {
+    match floor {
+        Some(bytes) if limit != 0 => bytes.min(limit),
+        None if limit != 0 => default_floor(limit),
+        _ => 0,
+    }
+}
+
+/// `NOCX_KEPT_FLOOR_MB=<n>`: the reachability floor in MiB. Unset is a
+/// quarter of the ceiling ([`trim_floor`]); `0` turns the floor off, which is
+/// v1's behaviour.
+fn kept_floor() -> Option<u64> {
+    static FLOOR: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| match std::env::var("NOCX_KEPT_FLOOR_MB").ok().as_deref() {
+        Some(value) => {
+            let floor = parse_kept_cap(Some(value));
+            if let Some(bytes) = floor {
+                tracing::info!(mb = bytes >> 20, "kept mip levels: never dropped below this (NOCX_KEPT_FLOOR_MB)");
+            }
+            floor
+        }
+        None => None,
+    })
+}
+
+/// The floor for a ceiling when none is named: a quarter of it.
+fn default_floor(limit: u64) -> u64 {
+    limit / 4
+}
+
+/// Whether a kept texture of `bytes` may leave a store of `kept_bytes`
+/// under a `limit` with a `floor`.
+///
+/// A ceiling of 0 keeps nothing, so the floor does not apply and everything
+/// goes. Otherwise a drop that would take the store under the floor is
+/// refused: that is the whole point of the floor, and it is why v2 never
+/// drops more than v1.
+fn may_drop(limit: u64, floor: u64, kept_bytes: u64, bytes: u64) -> bool {
+    limit == 0 || floor == 0 || kept_bytes.saturating_sub(bytes) >= floor
 }
 
 /// The bytes of the kept textures (`crate::hostmem`'s line), under the
@@ -2716,5 +2846,179 @@ pub(crate) fn line(frames: f64) {
         let all: Vec<String> =
             wrong.iter().zip(PREMISE_NAMES).filter(|(n, _)| **n > 0).map(|(n, name)| format!("{name} {n}")).collect();
         tracing::warn!("mip handles: premises found wrong since the start (each said once): {}", all.join("; "));
+    }
+}
+
+#[cfg(test)]
+mod kept_cap_tests {
+    use super::{default_floor, kept_limit, may_drop, parse_kept_cap, trim_floor};
+
+    #[test]
+    fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
+        assert_eq!(kept_limit(0, None), 128 << 20);
+        assert_eq!(kept_limit(7680 << 20, None), 320 << 20);
+        assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
+        assert_eq!(kept_limit(7680 << 20, Some(0)), 0);
+        assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
+    }
+
+    #[test]
+    fn the_cap_is_megabytes_and_unset_or_unreadable_is_no_cap() {
+        assert_eq!(parse_kept_cap(None), None);
+        assert_eq!(parse_kept_cap(Some("")), None);
+        assert_eq!(parse_kept_cap(Some("lots")), None);
+        assert_eq!(parse_kept_cap(Some("-1")), None);
+        assert_eq!(parse_kept_cap(Some(" 512 ")), Some(512 << 20));
+        assert_eq!(parse_kept_cap(Some("0")), Some(0));
+        // Never overflows.
+        assert_eq!(parse_kept_cap(Some("18446744073709551615")), Some(1 << 40));
+    }
+
+    /// The floor is a quarter of the ceiling by default, and a named floor
+    /// can never exceed the ceiling it sits under.
+    #[test]
+    fn the_floor_is_a_quarter_of_the_ceiling_and_never_above_it() {
+        assert_eq!(trim_floor(512 << 20, None), 128 << 20);
+        assert_eq!(trim_floor(512 << 20, Some(64 << 20)), 64 << 20);
+        // A floor above the ceiling is pulled down to it, never the reverse.
+        assert_eq!(trim_floor(512 << 20, Some(1024 << 20)), 512 << 20);
+        assert_eq!(default_floor(512 << 20), 128 << 20);
+    }
+
+    /// `0` is v1: no floor, so an unreachable ask empties the store.
+    #[test]
+    fn a_zero_floor_is_v1_and_a_zero_ceiling_keeps_nothing() {
+        assert_eq!(trim_floor(512 << 20, Some(0)), 0);
+        // With no ceiling there is nothing to floor.
+        assert_eq!(trim_floor(0, None), 0);
+        assert_eq!(trim_floor(0, Some(64 << 20)), 0);
+    }
+
+    /// The floor can never make v2 keep more than the ceiling allows.
+    #[test]
+    fn the_floor_never_raises_the_ceiling() {
+        for limit in [0u64, 1, 128 << 20, 512 << 20, 1 << 40] {
+            for floor in [None, Some(0), Some(1), Some(64 << 20), Some(1 << 41)] {
+                assert!(trim_floor(limit, floor) <= limit, "limit {limit} floor {floor:?}");
+            }
+        }
+    }
+
+    /// What a trim of `sizes` (oldest first) leaves kept, under a ceiling and
+    /// a floor: the same loop [`Store::trim_to_limit`] runs, on plain numbers.
+    fn trimmed(limit: u64, floor: u64, sizes: &[u64]) -> u64 {
+        let mut kept: u64 = sizes.iter().fold(0u64, |a, b| a.saturating_add(*b));
+        for &bytes in sizes {
+            if !(limit == 0 || kept > limit) {
+                break;
+            }
+            if !may_drop(limit, floor, kept, bytes) {
+                break;
+            }
+            kept = kept.saturating_sub(bytes);
+        }
+        kept
+    }
+
+    /// The floor off is exactly v1: same ceiling, same drops, same bytes kept.
+    /// This is the escape hatch, so it must be indistinguishable from the code
+    /// it replaces.
+    #[test]
+    fn the_floor_off_is_exactly_v1() {
+        let limits = [0u64, 1, 64 << 20, 128 << 20, 320 << 20, 512 << 20, u64::MAX];
+        let shapes: &[&[u64]] = &[
+            &[],
+            &[1],
+            &[64 << 20, 64 << 20, 64 << 20],
+            &[1, 1, 1, 1, 1, 1, 1, 1],
+            &[8 << 20, 16 << 20, 32 << 20, 64 << 20, 128 << 20],
+            &[544 << 20, 1, 1, 1],
+            &[1, 1, 1, 1],
+            &[200 << 20, 1, 200 << 20],
+            &[300 << 20, 1, 1, 1, 1, 1],
+        ];
+        for &limit in &limits {
+            for sizes in shapes {
+                assert_eq!(
+                    trimmed(limit, 0, sizes),
+                    trimmed(limit, trim_floor(limit, Some(0)), sizes),
+                    "limit {limit} sizes {sizes:?}"
+                );
+            }
+        }
+    }
+
+    /// With a floor the trim stops at it: a store that starts above the floor
+    /// is never taken below it. This is what stops an unreachable ask from
+    /// emptying the store every frame.
+    #[test]
+    fn a_floor_is_never_crossed() {
+        let shapes: &[&[u64]] = &[
+            &[1, 1, 1, 1],
+            &[64 << 20, 64 << 20, 64 << 20],
+            &[8 << 20, 16 << 20, 32 << 20, 64 << 20, 128 << 20],
+            &[544 << 20, 1, 1, 1],
+            &[300 << 20, 1, 1, 1, 1, 1],
+        ];
+        for &limit in &[1u64, 128 << 20, 320 << 20, 512 << 20] {
+            for &floor in &[1u64, 64 << 20, 128 << 20] {
+                let floor = floor.min(limit);
+                for sizes in shapes {
+                    let total: u64 = sizes.iter().fold(0u64, |a, b| a.saturating_add(*b));
+                    let kept = trimmed(limit, floor, sizes);
+                    // Nothing to protect when the store was already under it.
+                    let expected = floor.min(total);
+                    assert!(kept >= expected, "limit {limit} floor {floor} sizes {sizes:?} kept {kept} < {expected}");
+                }
+            }
+        }
+    }
+
+    /// The floor is reached but not exceeded by much: a store well over the
+    /// ceiling comes down to the floor, not to zero.
+    #[test]
+    fn a_store_over_the_ceiling_comes_down_to_the_floor() {
+        let limit = 512 << 20;
+        let floor = trim_floor(limit, None);
+        let sizes: Vec<u64> = vec![128 << 20; 8];
+        let kept = trimmed(limit, floor, &sizes);
+        assert_eq!(floor, 128 << 20);
+        assert!(kept >= floor, "kept {kept} below floor {floor}");
+        assert!(kept <= limit, "kept {kept} above limit {limit}");
+    }
+
+    /// A ceiling of 0 keeps nothing, so the floor must not hold anything
+    /// back: with no budget there is nothing worth protecting.
+    #[test]
+    fn a_zero_ceiling_drops_everything_regardless_of_the_floor() {
+        for floor in [0u64, 1, 64 << 20, u64::MAX] {
+            for bytes in [0u64, 1, 1 << 30] {
+                assert!(may_drop(0, floor, 1 << 30, bytes), "floor {floor} bytes {bytes}");
+            }
+        }
+    }
+
+    /// With the floor off the drop is always allowed, which is v1.
+    #[test]
+    fn no_floor_is_v1() {
+        for limit in [1u64, 128 << 20, 512 << 20] {
+            for kept_bytes in [0u64, 1, 544 << 20] {
+                for bytes in [0u64, 1, 544 << 20, u64::MAX] {
+                    assert!(may_drop(limit, 0, kept_bytes, bytes));
+                }
+            }
+        }
+    }
+
+    /// A drop that would cross the floor is refused, and one that lands
+    /// exactly on it is allowed.
+    #[test]
+    fn a_drop_onto_the_floor_is_allowed_and_one_below_it_is_not() {
+        let limit = 512 << 20;
+        let floor = 128 << 20;
+        // 200 MiB kept, 72 MiB texture -> 128 MiB left, exactly the floor.
+        assert!(may_drop(limit, floor, 200 << 20, 72 << 20));
+        // 200 MiB kept, 73 MiB texture -> 127 MiB left, under the floor.
+        assert!(!may_drop(limit, floor, 200 << 20, 73 << 20));
     }
 }

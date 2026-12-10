@@ -832,6 +832,72 @@ impl Read {
         self.says.push((at, written_layout(r.layout[1])));
     }
 
+    /// Deduplicates and coalesces redundant `D3D12_GLOBAL_BARRIER` entries within
+    /// a single `Barrier()` call (`NOCX_BARRIER_DEDUP`; ported from Jaxe
+    /// 2026.12.08.5, GPL-3.0-or-later).
+    /// Because every title buffer barrier becomes a global barrier, a single call for N
+    /// buffers otherwise emits redundant duplicate global barriers.
+    fn coalesce_globals(&mut self) {
+        if self.kept.len() <= 1 || !crate::perf_flags::barrier_dedup() {
+            return;
+        }
+        #[inline]
+        fn covers_sync(a: u32, b: u32) -> bool {
+            a == SYNC_ALL || (a & b) == b
+        }
+        #[inline]
+        fn covers_access(a: u32, b: u32) -> bool {
+            a == ACCESS_COMMON || (b != ACCESS_COMMON && (a & b) == b)
+        }
+        #[inline]
+        fn subsumes(a: Global, b: Global) -> bool {
+            covers_sync(a.sync[0], b.sync[0])
+                && covers_sync(a.sync[1], b.sync[1])
+                && covers_access(a.access[0], b.access[0])
+                && covers_access(a.access[1], b.access[1])
+        }
+        let mut out_len = 0usize;
+        for i in 0..self.kept.len() {
+            let g = self.kept[i];
+            let mut handled = false;
+            for j in 0..out_len {
+                let prev = self.kept[j];
+                if subsumes(prev, g) {
+                    handled = true;
+                    break;
+                }
+                if subsumes(g, prev) {
+                    self.kept[j] = g;
+                    handled = true;
+                    break;
+                }
+                if prev.sync == g.sync {
+                    let a0 = if prev.access[0] == ACCESS_COMMON || g.access[0] == ACCESS_COMMON {
+                        ACCESS_COMMON
+                    } else {
+                        prev.access[0] | g.access[0]
+                    };
+                    let a1 = if prev.access[1] == ACCESS_COMMON || g.access[1] == ACCESS_COMMON {
+                        ACCESS_COMMON
+                    } else {
+                        prev.access[1] | g.access[1]
+                    };
+                    let merged = Global { sync: prev.sync, access: [a0, a1] };
+                    if merged.global_takes() {
+                        self.kept[j] = merged;
+                        handled = true;
+                        break;
+                    }
+                }
+            }
+            if !handled {
+                self.kept[out_len] = g;
+                out_len += 1;
+            }
+        }
+        self.kept.truncate(out_len);
+    }
+
     fn keep(&mut self, g: Global) {
         self.orders_indirect |= g.orders_indirect();
         if !self.kept.contains(&g) {
@@ -1074,6 +1140,13 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         self::read(count, groups, read);
         read.widen();
         read.host_access();
+        // Before the deduplication below: what one title call leaves on its
+        // own, which is what `NOCX_BARRIER_DEDUP` works on and what an A/B
+        // run needs to compare against.
+        live::add(live::GLOBALS_ASKED, read.kept.len() as u64);
+        // After `host_access`, which leaves every kept entry with an access
+        // pair D3D12 takes: the merge below reads those pairs.
+        read.coalesce_globals();
         #[cfg(feature = "diagnostics")]
         list.note_op(|| {
             let recorded = if read.kept.is_empty() && read.textures.is_empty() {
@@ -1112,6 +1185,14 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             #[cfg(feature = "diagnostics")]
             crate::passes::by(stats::SITE_TITLE);
+            // Counted in every build, not only diagnostics ones: the baseline
+            // for the deduplication of the global barriers is the number of
+            // entries one title call leaves as globals, and a shipped build
+            // has to be able to report it. Two relaxed adds per call that
+            // records anything.
+            live::add(live::CALLS, 1);
+            live::add(live::GLOBALS, read.kept.len() as u64);
+            live::add(live::TEXTURES, read.textures.len() as u64);
             record(&list.list7, &read.kept, &read.textures);
             #[cfg(feature = "diagnostics")]
             recorded(list, stats::SITE_TITLE);
@@ -1440,6 +1521,49 @@ pub(crate) fn sync_seen(list: &HostList, cache: bool, flags: u32, control: u32, 
     });
 }
 
+/// The three numbers a shipped build reports for the title's barriers, per
+/// frame: how many of its calls recorded something, how many global barriers
+/// they left, and how many texture barriers. Unlike [`stats`] this is in every
+/// build, because the baseline for the global-barrier deduplication is the
+/// number of globals one call leaves and a release build has to report it.
+///
+/// Relaxed adds only, on the recording thread; nothing here is read for a
+/// decision, only logged.
+pub(crate) mod live {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    /// A title `Barrier` call that recorded at least one barrier.
+    pub(crate) const CALLS: usize = 0;
+    /// Global barriers recorded, before any deduplication.
+    pub(crate) const GLOBALS: usize = 1;
+    /// Texture barriers recorded.
+    pub(crate) const TEXTURES: usize = 2;
+    /// Global barriers the title's own entries leave, counted before
+    /// `Read::coalesce_globals` runs. `GLOBALS` is the count after it, so the
+    /// pair shows what the deduplication removed.
+    pub(crate) const GLOBALS_ASKED: usize = 3;
+
+    const COUNTERS: usize = 4;
+
+    static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
+
+    #[inline]
+    pub(crate) fn add(what: usize, by: u64) {
+        COUNT[what].fetch_add(by, Relaxed);
+    }
+
+    /// The counts since the last call, and zeroes them: `(calls, globals,
+    /// textures, globals asked)`.
+    pub(crate) fn take() -> (u64, u64, u64, u64) {
+        (
+            COUNT[CALLS].swap(0, Relaxed),
+            COUNT[GLOBALS].swap(0, Relaxed),
+            COUNT[TEXTURES].swap(0, Relaxed),
+            COUNT[GLOBALS_ASKED].swap(0, Relaxed),
+        )
+    }
+}
+
 #[cfg(feature = "diagnostics")]
 pub(crate) mod stats {
     use std::collections::HashMap;
@@ -1691,5 +1815,46 @@ mod tests {
         assert_eq!(resolve_subresource_layout(shape, 0, entries, 11), Some(6));
         assert_eq!(resolve_subresource_layout(shape, 0, entries, 12), None);
         assert!(!holds(3, ACCESS_COPY_SOURCE) && holds(7, ACCESS_COPY_SOURCE));
+    }
+
+    #[test]
+    fn coalesce_globals_drops_duplicates_subsumed_and_merges_compatible_sync() {
+        let copy_read = Global { sync: [SYNC_COPY, SYNC_ALL_SHADING], access: [ACCESS_COPY_DEST, ACCESS_SHADER_RESOURCE] };
+        let uav_read = Global { sync: [SYNC_COPY, SYNC_ALL_SHADING], access: [ACCESS_COPY_DEST, ACCESS_UNORDERED_ACCESS] };
+        let weaker = Global { sync: [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING], access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE] };
+        let stronger = Global { sync: [SYNC_ALL, SYNC_ALL], access: [ACCESS_COMMON, ACCESS_COMMON] };
+        let other_sync = Global { sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT], access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT] };
+
+        let mut merge_only = Read::default();
+        merge_only.kept = vec![copy_read, copy_read, uav_read, other_sync];
+        merge_only.coalesce_globals();
+        assert_eq!(
+            merge_only.kept,
+            vec![
+                Global { sync: [SYNC_COPY, SYNC_ALL_SHADING], access: [ACCESS_COPY_DEST, ACCESS_SHADER_RESOURCE | ACCESS_UNORDERED_ACCESS] },
+                other_sync,
+            ]
+        );
+
+        let mut subsume_after = Read::default();
+        subsume_after.kept = vec![weaker, stronger];
+        subsume_after.coalesce_globals();
+        assert_eq!(subsume_after.kept, vec![stronger]);
+
+        let mut subsume_before = Read::default();
+        subsume_before.kept = vec![stronger, copy_read, weaker, other_sync];
+        subsume_before.coalesce_globals();
+        assert_eq!(subsume_before.kept, vec![stronger]);
+    }
+
+    #[test]
+    fn coalesce_globals_preserves_incompatible_same_sync_access_pairs() {
+        let mut r = Read::default();
+        // DEPTH_STENCIL_WRITE + SHADER_RESOURCE violates global_takes() layout compatibility.
+        let a = Global { sync: [SYNC_ALL_SHADING, SYNC_ALL_SHADING], access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_DEPTH_STENCIL_WRITE] };
+        let b = Global { sync: [SYNC_ALL_SHADING, SYNC_ALL_SHADING], access: [ACCESS_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE] };
+        r.kept = vec![a, b];
+        r.coalesce_globals();
+        assert_eq!(r.kept, vec![a, b]);
     }
 }
