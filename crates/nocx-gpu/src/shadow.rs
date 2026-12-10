@@ -140,6 +140,10 @@ pub(crate) struct Shadow {
     held: crate::finals::Held,
     /// Its place in a heap shared with other copies (`crate::ownedslab`).
     slab: Option<crate::ownedslab::Placed>,
+    /// The CPU's mapping of `buffer` when it lies in the card's memory the
+    /// CPU writes (`NOCX_REBAR_BUFOBJ`, `NOCX_REBAR_TAKEN`): its uploads are
+    /// written there at once, with no upload memory and no copy; 0 otherwise.
+    rebar: usize,
 }
 
 /// The host heap a copy's buffer is placed over, whole, and the buffers
@@ -1919,6 +1923,7 @@ impl Shadow {
             readback: None,
             held: Default::default(),
             slab: None,
+            rebar: 0,
         }
     }
 
@@ -1958,13 +1963,24 @@ impl Shadow {
     fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
         let mut slab_place = None;
-        let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset, generation)| {
-            let buffer = host()?.owned_title_buffer(size, Some((&heap, offset))).filter(|buffer| crate::poolheap::hold(buffer, &heap, generation));
-            if buffer.is_none() {
-                crate::poolheap::refused();
-            }
-            buffer
-        });
+        let taken = !window && crate::regions::in_taken(start as usize, len as usize);
+        let readback = if taken { crate::copyback::readbacks::of(start as usize, len as usize) } else { None };
+        // A taken buffer nothing reads back, in the card's memory the CPU
+        // writes (`NOCX_REBAR_TAKEN`).
+        let rebar = (taken && readback.is_none() && rebar_taken())
+            .then(|| host()?.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true))
+            .flatten();
+        let mapped = rebar.as_ref().map_or(0, |(_, p)| *p as usize);
+        let pooled = match rebar {
+            Some((buffer, _)) => Some(buffer),
+            None => if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset, generation)| {
+                let buffer = host()?.owned_title_buffer(size, Some((&heap, offset))).filter(|buffer| crate::poolheap::hold(buffer, &heap, generation));
+                if buffer.is_none() {
+                    crate::poolheap::refused();
+                }
+                buffer
+            }),
+        };
         let buffer = match pooled {
             Some(buffer) => buffer,
             // Else placed with other copies of 1 MiB or less (`crate::ownedslab`),
@@ -1995,7 +2011,8 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.window = window;
         shadow.owned = true;
-        shadow.taken = !window && crate::regions::in_taken(start as usize, len as usize);
+        shadow.rebar = mapped;
+        shadow.taken = taken;
         OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         OWNED_LIVE[1].fetch_add(size, Ordering::Relaxed);
         if window {
@@ -2004,7 +2021,7 @@ impl Shadow {
         if shadow.taken {
             TAKEN_LIVE[0].fetch_add(1, Ordering::Relaxed);
             TAKEN_LIVE[1].fetch_add(size, Ordering::Relaxed);
-            shadow.readback = crate::copyback::readbacks::of(start as usize, len as usize);
+            shadow.readback = readback;
         }
         shadow.slab = slab_place;
         tracing::trace!(
@@ -2196,15 +2213,22 @@ impl Shadow {
     fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
-        // Packed with other small copies where `crate::copyheaps` takes it, else on its own.
-        let buffer = crate::copyheaps::buffer(size, |heap, offset| host()?.uav_buffer_from(heap, offset, size))
-            .or_else(|| host()?.uav_buffer(crate::hostmem::Pool::Copies, size))?;
+        // In the card's memory the CPU writes (`NOCX_REBAR_BUFOBJ`), else packed
+        // with other small copies where `crate::copyheaps` takes it, else on its own.
+        let rebar = rebar_bufobj().then(|| host()?.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true)).flatten();
+        let mapped = rebar.as_ref().map_or(0, |(_, p)| *p as usize);
+        let buffer = match rebar {
+            Some((buffer, _)) => buffer,
+            None => crate::copyheaps::buffer(size, |heap, offset| host()?.uav_buffer_from(heap, offset, size))
+                .or_else(|| host()?.uav_buffer(crate::hostmem::Pool::Copies, size))?,
+        };
         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
         let mut shadow = Shadow::new(buffer, std::ptr::null_mut(), gpu, start, len);
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.owned = true;
+        shadow.rebar = mapped;
         shadow.uploaded = Some(object);
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(size, Ordering::Relaxed);
@@ -3877,6 +3901,9 @@ fn first_sends(
 /// bytes, whichever threads make them. Upload memory is made with the lock
 /// let go (`crate::staging`): the submitting thread waits for this lock.
 fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
+    if shadow.rebar != 0 && rebar_upload(shadow, why) {
+        return;
+    }
     let mut made: Option<crate::staging::Made> = None;
     loop {
         let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
@@ -3899,6 +3926,77 @@ fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
                 }
             }
         }
+    }
+}
+
+/// `NOCX_REBAR_BUFOBJ=1`: buffer objects' copies lie in the card's memory
+/// the CPU writes (`GPUUploadHeapSupported`, a large BAR) and their uploads
+/// are written there at once. Off by default.
+fn rebar_bufobj() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| rebar_switch("NOCX_REBAR_BUFOBJ", "buffer objects"))
+}
+
+/// `NOCX_REBAR_TAKEN=1`: as [`rebar_bufobj`], for taken buffers nothing
+/// reads back. Off by default.
+fn rebar_taken() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| rebar_switch("NOCX_REBAR_TAKEN", "taken buffers"))
+}
+
+fn rebar_switch(name: &str, what: &str) -> bool {
+    let on = std::env::var(name).is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+    if on {
+        tracing::info!("{what}: copies in the card's memory the CPU writes, uploads written there at once ({name}=1)");
+    }
+    on
+}
+
+/// An upload written straight into `shadow`'s mapping ([`Shadow::rebar`]):
+/// no upload memory, no copy at the next submission. The write is seen by
+/// the card's work not yet run, as the console's unified memory is. False
+/// where the upload must go the usual way (a readback object's).
+fn rebar_upload(shadow: &Shadow, why: Upload) -> bool {
+    // SAFETY: a persistent mapping of the copy, `len` bytes at least, alive
+    // with the shadow.
+    let into = unsafe { std::slice::from_raw_parts_mut(shadow.rebar as *mut u8, shadow.len as usize) };
+    match &shadow.uploaded {
+        Some(object) => {
+            let why = match why {
+                Upload::First => crate::bufobj::Sent::First,
+                Upload::Written | Upload::Readback => crate::bufobj::Sent::Close,
+            };
+            // Read beside: the mapping is write-combined.
+            #[cfg(feature = "diagnostics")]
+            {
+                let mut beside = vec![0u8; shadow.len as usize];
+                if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
+                    beside.fill(0);
+                }
+                into.copy_from_slice(&beside);
+                crate::bufobj::sent(object, why, &beside);
+            }
+            #[cfg(not(feature = "diagnostics"))]
+            {
+                if !crate::host::read_title(shadow.start as *const u8, into) {
+                    into.fill(0);
+                }
+                crate::bufobj::sent(object, why, into);
+            }
+            true
+        }
+        None if shadow.readback.is_none() => {
+            if !crate::host::read_title(shadow.start as *const u8, into) {
+                into.fill(0);
+            }
+            if !matches!(why, Upload::Readback) {
+                let i = why as usize * 2;
+                OWNED_UPLOADS[i].fetch_add(1, Ordering::Relaxed);
+                OWNED_UPLOADS[i + 1].fetch_add(shadow.len, Ordering::Relaxed);
+            }
+            true
+        }
+        None => false,
     }
 }
 
