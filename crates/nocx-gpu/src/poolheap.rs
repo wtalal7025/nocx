@@ -423,6 +423,9 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             return Err(Why::NoHeap);
         };
         crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
+        // The title's targets lie here: the system's eviction is to take
+        // cold textures before them (`crate::residency`).
+        crate::residency::set_heap(&host.device, &heap, crate::residency::for_alias_heap_flags(flags[n].0 as u32));
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
         held += desc.SizeInBytes;
         heaps.push(heap);

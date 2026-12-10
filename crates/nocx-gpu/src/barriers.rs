@@ -1529,6 +1529,7 @@ pub(crate) fn sync_seen(list: &HostList, cache: bool, flags: u32, control: u32, 
 ///
 /// Relaxed adds only, on the recording thread; nothing here is read for a
 /// decision, only logged.
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) mod live {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -1547,9 +1548,14 @@ pub(crate) mod live {
 
     static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
 
+    /// Counted only in diagnostics builds: on the title's hottest recording
+    /// path, a release build keeps no counts.
     #[inline]
     pub(crate) fn add(what: usize, by: u64) {
+        #[cfg(feature = "diagnostics")]
         COUNT[what].fetch_add(by, Relaxed);
+        #[cfg(not(feature = "diagnostics"))]
+        let _ = (what, by);
     }
 
     /// The counts since the last call, and zeroes them: `(calls, globals,
