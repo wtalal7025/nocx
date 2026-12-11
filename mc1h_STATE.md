@@ -229,3 +229,23 @@ Prepare timer + 32-entry marker `~/.local/share/nocx/prepared.txt`, sixm toggle)
 - Open lead (card times on the route): "a list the queue had and not begun, after list start, before
   a draw or dispatch" is 4.2 ms/frame over ~136 lists. That is the time from each list's start to its
   first draw or dispatch, where the layer's preludes and barriers run.
+
+## PengVIn comparison (2026-12-11, RX 9070 XT, ref/radrel 7ae3cb1, patched Mesa 26.3.1)
+- First bench crash was the title's 30 s hang watchdog (no precompiled shaders, --precompile off). `pengvin shaders compile`: 38509, 0 failed, ~5 min.
+- Same vc70 spawn, idle, FSR4 quality ~1706x960 -> 2560x1440, title presents only:
+  PengVIn ~51 fps steady (pv-idle.log); nocx 36.3 median, 1% lows 26.0, card busy 95% (.temp/perf/idle-vc70-20261211-140209).
+- PengVIn downtown flight bench: 42 avg over 140 s, 35-54 per 5 s bin; aborted "player left the flight vehicle" (pv-bench2.log). No 1% lows (log has 5 s bins only).
+- Not compared: our walking route on PengVIn (its input scripts are keyboard-only). In-game settings may differ (nocx forces shadows medium etc.).
+
+## Plan v3 Phase 0 (2026-12-11, ACT; user chose C + port PengVIn GPU path)
+- PengVIn on stock Mesa 26.3.2 (`--set driver.vulkan=host`): does not start. "nothing maps the title's memory on this card" (maxBufferSize 0xfffffffc vs title addresses 0x2000000000). Patched RADV maps title memory at its own VAs (no heapfeed-style copies). => Port requires shipping patched Mesa (RDNA2/3/4 with ReBAR).
+- nocx idle at vc70 spawn, game-default quality (bench-pristine-vc70-def, sharpening off): 33.0 fps, 1% lows 23.5, card busy 94% (.temp/perf/idle-vc70-def-20261211-142552). With user's settings.ini (taa 0, lod_scale 0.5, ...): 35.6 / 25.3. PengVIn defaults: ~51. Gap at equal settings ~55%.
+- Sharpness: unresolved. nocx captures are half size (.temp/sharp-compare.png); PengVIn has no capture. Needs full-size screenshots of both at the spawn.
+
+## Plan v3 Phase 1 (2026-12-11 14:31-15:03, ACT; sharpness dropped by user)
+- 13cf2e4 splash (crates/nocx-gpu/src/splash.rs): logo on black over the title's first screen (key 32,32,44), prompts moved under the logo as runs of text pixels; closes on the first other picture or world load. NOCX_SPLASH=0 off. 8-bit back buffer only.
+- bf1bedb pipelines' hold bar under the logo; in-play batches without bar (NOCX_PIPELINE_BAR=1 keeps it).
+- Tests: 4 splash unit tests pass (cargo xwin test under wine). Game runs (bench vc70, idle): splash shown -> first screen -> prompts moved -> closed; bar fills under logo; in-world 37.6 / 35.8 / 36.0 fps (earlier idle 36.3, noise).
+- changelog v0.0.5; package.sh: refuses bin/nocx.exe != target build (bin held the Dec 8 v0.0.4 exe), drops bin/fsr-hlx.
+- dist/nocx-v0.0.5-linux-x86_64.tar.gz sha256 67a22d95af0641264f7c0bc6299984c1c256ec151c537215df6e7a656172a481, nocx.exe 89eff906d9000eac. Not tagged, not published.
+- Next: Phase 2 (port PengVIn GFX10->SPIR-V + Vulkan backend; needs patched Mesa shipped).
