@@ -208,3 +208,15 @@ Prepare timer + 32-entry marker `~/.local/share/nocx/prepared.txt`, sixm toggle)
   0.50/0.54 -> 0.00/0.00 ms (the case folding targets), copy waits 3.55/3.39 -> 2.62/2.41 ms.
 - Decision: keep NOCX_FOLD_SENDS on by default. Verified on RX 9070 XT (RDNA 4) only.
 - uinput clicks put the pointer in the right place but never got past the picker. perf_click is back to xtest by default.
+
+## 2026-12-11 12:14-12:51: moving-route benchmark (user: static scene is not representative)
+- Save: 70% Vice City (`~/Downloads/7952987A - 70 percent`), copied read-only to
+  `~/.local/share/nocx/bench-pristine-vc70` with the user's current settings files. Each run
+  restores it into `bench-data-vc70` via `NOCX_PERF_BEFORE_RUN`, because the title autosaves during
+  runs (SARC0015 went v20 -> v31). Without the restore, runs drifted from the route.
+- Route: `tools/routes/vc70-95.script`, recorded by the user with `NOCX_INPUT_RECORD` (commit 5ff6e88).
+  Times are `w<s>`, counted from the world load. Draws match the recording window by window until ~90 s.
+- Runner: `.temp/ab-route.sh <label> <runs> [ENV=..]`. Measure with `perf_harness --world 5:95`.
+- Baseline, release 89a09962...4853 (5ff6e88), 3 runs: median 34.0 (33.5-34.7), 1% lows 19.8
+  (19.0-21.1), 0.1% lows 9.5, under-30 frames 14.3% (12.5-17.0%). The static scene gave 43/31.
+- `pkill -f "release/nocx.exe"` never matches: the process path uses backslashes. Use `pkill -f 'nocx\.exe run'`.
