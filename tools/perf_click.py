@@ -17,7 +17,7 @@ x=-396 before that.
 Usage:
   python3 tools/perf_click.py --log LOG [--min-draws 3000]
                              [--picker-draws 200] [--interval 5]
-                             [--timeout 180] [--max-clicks 6]
+                             [--timeout 180] [--max-clicks 40]
 
 Exit codes: 0 a heavy scene was seen; 1 the timeout passed without one; 2 the
 log or the window was not there.
@@ -149,7 +149,9 @@ def main() -> int:
     parser.add_argument("--picker-draws", type=int, default=200)
     parser.add_argument("--interval", type=float, default=5.0)
     parser.add_argument("--timeout", type=float, default=180.0)
-    parser.add_argument("--max-clicks", type=int, default=6)
+    # The picker ignores clicks while a cold shader cache is still being
+    # filled, which used six up before it took one.
+    parser.add_argument("--max-clicks", type=int, default=40)
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
