@@ -1159,6 +1159,20 @@ pub fn holding_input() -> bool {
     HOLD.load(Ordering::Relaxed)
 }
 
+/// The hold's batch as [`progress`] last counted it: made, of.
+static HELD_BATCH: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// While the title is held: the pipelines made of those queued (the splash's bar).
+pub(crate) fn hold_progress() -> Option<(u64, u64)> {
+    HOLD.load(Ordering::Relaxed).then(|| (HELD_BATCH[0].load(Ordering::Relaxed), HELD_BATCH[1].load(Ordering::Relaxed)))
+}
+
+/// `NOCX_PIPELINE_BAR=1`: the progress bar also shows for batches made in play.
+fn bar_in_play() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("NOCX_PIPELINE_BAR").is_ok_and(|v| v.trim() == "1"))
+}
+
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
 
 /// Whether the title stands in [`wait_until_all_made`] (its watchdog is
@@ -1314,9 +1328,15 @@ fn progress() {
             } else {
                 empty_since = None;
             }
-            if (hold || of >= SHOWN_FROM) && shown != Some((made, of)) {
+            HELD_BATCH[0].store(made, Ordering::Relaxed);
+            HELD_BATCH[1].store(of, Ordering::Relaxed);
+            // While held, the splash draws the bar under its logo; in play, batches are made without one.
+            let wanted = if hold { !crate::splash::showing() } else { of >= SHOWN_FROM && bar_in_play() };
+            if wanted && shown != Some((made, of)) {
                 shown = Some((made, of));
                 crate::overlay::show_at_top(progress_panel(made, of));
+            } else if !wanted && shown.take().is_some() {
+                crate::overlay::hide_top();
             }
         }
     });

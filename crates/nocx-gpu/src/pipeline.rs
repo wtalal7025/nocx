@@ -952,6 +952,8 @@ mod created;
 pub(crate) mod host;
 mod make;
 
+pub(crate) use make::hold_progress;
+
 /// Has the blobs' writer append to the lists of the title's creations
 /// (`blobs::save_soon`); called by the host's sweep.
 pub(crate) fn save_lists_soon() {

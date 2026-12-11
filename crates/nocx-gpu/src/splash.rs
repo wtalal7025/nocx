@@ -10,6 +10,10 @@
 //! the splash (a flat one also gives the prompts' box), anything else, or the
 //! world loading, closes it for the run. `NOCX_SPLASH=0` turns it off.
 //!
+//! While the pipelines hold the title at its first screen, a bar of their
+//! progress stands under the logo in the prompts' place, in place of the
+//! panel across the top.
+//!
 //! Only on an eight-bit back buffer (the SDR swap chain); any other closes it.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
@@ -56,6 +60,12 @@ static LOGO_PNG: &[u8] = include_bytes!("../../../docs/assets/nocx-logo.png");
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("NOCX_SPLASH").map_or(true, |v| v.trim() != "0"))
+}
+
+/// Whether the splash shows (or will, before the first present): the
+/// pipelines' bar then goes under its logo instead of across the top.
+pub(crate) fn showing() -> bool {
+    enabled() && STATE.load(Ordering::Acquire) != CLOSED
 }
 
 fn close(why: &str) {
@@ -252,6 +262,15 @@ pub(crate) fn logo_place(width: u32, height: u32, logo: (u32, u32)) -> [u32; 4] 
     [(width - w) / 2, y, w, h]
 }
 
+/// The pipelines' bar under the logo, while the title is held: x, y, width, height.
+pub(crate) fn bar_place(width: u32, height: u32, logo: [u32; 4]) -> [u32; 4] {
+    let (w, h) = ((logo[2] / 2).max(1), ((height as f32 * 0.006) as u32).max(2));
+    let y = (logo[1] + logo[3] + (height as f32 * PROMPTS_GAP) as u32).min(height - h);
+    [(width - w) / 2, y, w, h]
+}
+const BAR_TRACK: [u8; 3] = [48, 48, 54];
+const BAR_FILL: [u8; 3] = [255, 106, 26];
+
 /// Where the prompts' box of `size` goes under the logo, if it fits.
 pub(crate) fn prompts_place(width: u32, height: u32, logo: [u32; 4], size: (u32, u32)) -> Option<(u32, u32)> {
     let y = logo[1] + logo[3] + (height as f32 * PROMPTS_GAP) as u32;
@@ -293,6 +312,19 @@ struct Drawn {
     buffer: ID3D12Resource,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     logo: [u32; 4],
+    /// The bar's track and fill, each a picture of the bar's size, and its place.
+    bar: [ID3D12Resource; 2],
+    bar_place: [u32; 4],
+}
+
+/// A picture of one colour as an upload buffer of `texel`s.
+fn solid(host: &crate::host::Host, texel: Texel, width: u32, height: u32, colour: [u8; 3]) -> Option<ID3D12Resource> {
+    let picture = Picture { width, height, pixels: vec![colour; (width * height) as usize] };
+    let pitch = row_pitch(width);
+    let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, pitch * u64::from(height))?;
+    // SAFETY: the new buffer is mapped, `pitch` bytes a row for the picture's rows, and nothing reads it yet.
+    unsafe { encode(&picture, texel, data, pitch as usize) };
+    Some(buffer)
 }
 static DRAWN: Mutex<Option<Drawn>> = Mutex::new(None);
 /// The buffer the prompts pass through on the card, and its size.
@@ -480,11 +512,14 @@ pub(crate) fn record(
         let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, pitch * u64::from(height))?;
         // SAFETY: the new buffer is mapped, `pitch` bytes a row for the picture's rows, and nothing reads it yet.
         unsafe { encode(&picture, texel, data, pitch as usize) };
-        let logo = logo().map_or([0, 0, 0, 0], |l| logo_place(width, height, (l.width, l.height)));
-        *drawn = Some(Drawn { output, buffer, footprint: footprint(0, format, width, height), logo });
+        let logo = logo().map_or([0, height / 3, width, 1], |l| logo_place(width, height, (l.width, l.height)));
+        let place = bar_place(width, height, logo);
+        let bar = [solid(host, texel, place[2], place[3], BAR_TRACK)?, solid(host, texel, place[2], place[3], BAR_FILL)?];
+        *drawn = Some(Drawn { output, buffer, footprint: footprint(0, format, width, height), logo, bar, bar_place: place });
     }
     let d = drawn.as_ref()?;
-    let mut buffers = vec![d.buffer.clone()];
+    let mut buffers = vec![d.buffer.clone(), d.bar[0].clone(), d.bar[1].clone()];
+    let held = crate::pipeline::hold_progress();
 
     let probe = if TICK.fetch_add(1, Ordering::Relaxed).is_multiple_of(PROBE_EVERY) && !PROBING.swap(true, Ordering::AcqRel) {
         to(state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -497,7 +532,12 @@ pub(crate) fn record(
         None
     };
 
-    let prompts = if STATE.load(Ordering::Acquire) == FLAT { PROMPTS.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { None };
+    // While the title is held the bar stands where the prompts go: the title takes no input yet.
+    let prompts = if STATE.load(Ordering::Acquire) == FLAT && held.is_none() {
+        PROMPTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    } else {
+        None
+    };
     let (boxed, runs) = prompts.unzip();
     let moved = boxed
         .filter(|&[x, y, w, h]| w > 0 && h > 0 && x + w <= width && y + h <= height)
@@ -524,6 +564,19 @@ pub(crate) fn record(
     to(state, D3D12_RESOURCE_STATE_COPY_DEST);
     // SAFETY: an open list; the back buffer is a copy destination of the drawn picture's size.
     unsafe { list.CopyTextureRegion(&texture_at(back), 0, 0, 0, &buffer_at(&d.buffer, d.footprint), None) };
+    if let Some((made, of)) = held {
+        let [bx, by, bw, bh] = d.bar_place;
+        let filled = if of == 0 { 0 } else { (u64::from(bw) * made.min(of) / of) as u32 };
+        let print = footprint(0, format, bw, bh);
+        // SAFETY: as above; the bar's place lies inside the back buffer and the boxes inside its pictures.
+        unsafe {
+            list.CopyTextureRegion(&texture_at(back), bx, by, 0, &buffer_at(&d.bar[0], print), None);
+            if filled > 0 {
+                let part = D3D12_BOX { left: 0, top: 0, front: 0, right: filled, bottom: bh, back: 1 };
+                list.CopyTextureRegion(&texture_at(back), bx, by, 0, &buffer_at(&d.bar[1], print), Some(&part));
+            }
+        }
+    }
     if let (Some(([_, _, w, h], (px, py))), Some(pass)) = (moved, pass) {
         let from = buffer_at(&pass, footprint(0, format, w, h));
         let to = texture_at(back);
@@ -592,5 +645,6 @@ mod tests {
         assert_eq!(logo, [1113, 663, 1613, 403]);
         assert_eq!(prompts_place(3840, 2160, logo, (500, 60)), Some((1670, 1141)));
         assert_eq!(prompts_place(3840, 2160, logo, (5000, 60)), None);
+        assert_eq!(bar_place(3840, 2160, logo), [1517, 1141, 806, 12]);
     }
 }
