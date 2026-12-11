@@ -199,3 +199,12 @@ Prepare timer + 32-entry marker `~/.local/share/nocx/prepared.txt`, sixm toggle)
 - `tools/perf_click.py` now defaults to a uinput backend (`--backend auto|uinput|xtest`).
 - Next check: user answers or closes the pending GNOME dialog, then run `.temp/ab-fold2.sh` under
   `gnome-session-inhibit --inhibit idle:suspend` with `PROTON_USE_XALIA=0`.
+
+## 2026-12-11 11:26-12:03: NOCX_FOLD_SENDS A/B (release d8a7ab3, XTEST clicker, portal granted)
+- 4 sets (off,on,off,on) x 2 runs, all reached heavy. Shared band 3799..6566 draws:
+  fps median 41.9 -> 43.0 (+1.1), 5% lows 33.2 -> 34.2.
+- Pooled over all heavy frames: 1% lows 28.2 -> 30.8, under-30-fps frames 1.60% -> 0.78%, 0.1% lows 17.4 -> 16.0.
+- Card-time gaps per set (off1/off2 vs on1/on2): the gap after uploads into texture objects goes
+  0.50/0.54 -> 0.00/0.00 ms (the case folding targets), copy waits 3.55/3.39 -> 2.62/2.41 ms.
+- Decision: keep NOCX_FOLD_SENDS on by default. Verified on RX 9070 XT (RDNA 4) only.
+- uinput clicks put the pointer in the right place but never got past the picker. perf_click is back to xtest by default.
