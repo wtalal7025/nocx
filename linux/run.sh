@@ -241,6 +241,8 @@ if [[ ! -f "$NOCX_EXE" && -f "$REPO_ROOT/bin/nocx.exe" ]]; then
   # Release package layout: prebuilt binary beside the linux/ folder.
   NOCX_EXE="$REPO_ROOT/bin/nocx.exe"
 fi
+# Another build of nocx.exe (a diagnostics one in its own target folder) without replacing this one.
+[[ -n "${NOCX_EXE_PATH:-}" ]] && NOCX_EXE="$NOCX_EXE_PATH"
 if [[ ! -f "$NOCX_EXE" ]]; then
   printf 'error: nocx.exe not found at %s\n' "$NOCX_EXE" >&2
   printf 'Build it first with: %s/build.sh%s, or use a release package (bin/nocx.exe).\n' "$SCRIPT_DIR" "$([[ "$PROFILE" == "release" ]] || printf ' --%s' "$PROFILE")" >&2
