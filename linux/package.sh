@@ -106,6 +106,13 @@ printf 'checking the binary is no older than its source...\n'
 if ! bash "$SCRIPT_DIR/check-fresh.sh" --quiet; then
   fail "the binary is stale. Rebuild, re-stage bin/nocx.exe, then pack again."
 fi
+# check-fresh compares the build output with its source; the tarball takes
+# bin/'s copy, which can still be an earlier release's.
+BUILT="$REPO_ROOT/target/x86_64-pc-windows-msvc/release/nocx.exe"
+if [[ -f "$BUILT" ]] && ! cmp -s "$BUILT" "$REPO_ROOT/bin/nocx.exe"; then
+  fail "bin/nocx.exe is not the build in target/. Stage it:
+  cp target/x86_64-pc-windows-msvc/release/nocx.exe bin/nocx.exe"
+fi
 printf 'checking the shader sets agree...\n'
 if ! bash "$SCRIPT_DIR/check-shaders.sh" --quiet; then
   fail "the shader payload and the build output disagree."
@@ -117,6 +124,8 @@ mkdir -p "$STAGE"
 
 printf 'staging %s...\n' "$NAME"
 cp -a "$REPO_ROOT/bin" "$STAGE/bin"
+# HelixSR's FSR drop-in is a third party's binary kept for A/B runs, with this machine's log in it.
+rm -rf "$STAGE/bin/fsr-hlx"
 cp -a "$REPO_ROOT/launcher" "$STAGE/launcher"
 cp -a "$REPO_ROOT/release" "$STAGE/release"
 # The launcher's About page reads it; a package has no git history.
