@@ -735,7 +735,7 @@ pub(crate) fn playstation(
     movie: &[u8],
     glyph: &dyn Fn(char) -> Option<Glyph>,
 ) -> Result<Vec<u8>, Refusal> {
-    let Icons { movie, icons } = read_icons(movie)?;
+    let Icons { movie, icons, .. } = read_icons(movie)?;
     let glyphs: HashMap<char, Glyph> = "LR123"
         .chars()
         .filter_map(|character| Some((character, glyph(character)?)))

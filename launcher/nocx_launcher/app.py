@@ -491,18 +491,13 @@ class Launcher(Adw.Application):
         self.set_combo(language, list(profiles.LANGUAGES), self.env.get("NOCX_LANGUAGE"), "default")
         language.connect("notify::selected", self.on_combo_changed, "language")
 
-        # The layer reads NOCX_PROMPTS at startup and has no "draw nothing"
-        # mode: `xbox` keeps the title's own button icons, which is what
-        # turning the keyboard hints off means here.
-        hints = Adw.SwitchRow()
-        hints.set_title("Keyboard button hints")
-        hints.set_subtitle(
-            "Show keyboard keys on the game's button prompts. "
-            "Turn off to keep the title's own controller icons."
-        )
-        hints.set_active(self.env.get("NOCX_PROMPTS", "auto") in ("auto", "keyboard"))
+        hints = Adw.ComboRow()
+        hints.set_model(Gtk.StringList.new(list(profiles.PROMPTS.values())))
         game.add(hints)
         self.rows["hints"] = hints
+        prompts = self.env.get("NOCX_PROMPTS", "auto")
+        self.set_combo(hints, list(profiles.PROMPTS), "controller" if prompts == "xbox" else prompts, "auto")
+        hints.connect("notify::selected", self.on_combo_changed, "hints")
         return page
 
     def performance_page(self) -> Gtk.Widget:
@@ -1028,6 +1023,7 @@ class Launcher(Adw.Application):
             "language": "Language",
             "texture": "Texture detail",
             "console": "Model",
+            "hints": "Button prompts",
         }
         index = row.get_selected()
         if not 0 <= index < len(keys):
@@ -1051,6 +1047,7 @@ class Launcher(Adw.Application):
             "language": "Menu, overlay and advisor text",
             "texture": "Coarser textures free card memory. Each level down takes about three quarters of it.",
             "console": "What the game believes its hardware is.",
+            "hints": "Auto shows keys while you use keyboard and mouse, buttons once you pick up a controller.",
         }
         # The row shows the chosen value on its right already.
         name = next((n for n, r in self.rows.items() if r is row), "")
@@ -1126,6 +1123,7 @@ class Launcher(Adw.Application):
             "cap": profiles.FRAME_RATES,
             "threads": profiles.PRELOAD_THREADS,
             "language": profiles.LANGUAGES,
+            "hints": profiles.PROMPTS,
         }.get(name)
         if mapping:
             self.refresh_combo_title(row, list(mapping))
@@ -1173,9 +1171,7 @@ class Launcher(Adw.Application):
             "NOCX_XMA_PRIORITY": "1" if self._switch("audio") else None,
             "NOCX_SKIP_INTRO": "1" if self._switch("intro") else None,
             "NOCX_ANTILAG2": "1" if self._switch("antilag") else None,
-            # `xbox` is the layer's off state for prompts; `auto` lets it pick
-            # keycaps when mouse and keyboard is on.
-            "NOCX_PROMPTS": "auto" if self._switch("hints") else "xbox",
+            "NOCX_PROMPTS": self.combo_key("hints", profiles.PROMPTS),
         }
         # `default` means "leave the title's own value": unset, not the word.
         for key in ("NOCX_RESOLUTION", "NOCX_FRAME_RATE"):

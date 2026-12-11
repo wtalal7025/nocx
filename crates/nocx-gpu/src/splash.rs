@@ -271,6 +271,43 @@ pub(crate) fn bar_place(width: u32, height: u32, logo: [u32; 4]) -> [u32; 4] {
 const BAR_TRACK: [u8; 3] = [48, 48, 54];
 const BAR_FILL: [u8; 3] = [255, 106, 26];
 
+/// How much of pixel (`x`, `y`) a bar of `height` with round ends, from 0 to
+/// `length`, covers: 0 to 16, of 4 x 4 samples.
+fn capsule(x: u32, y: u32, length: u32, height: u32) -> u32 {
+    let r = height as f32 / 2.0;
+    let mut covered = 0;
+    for j in 0..4 {
+        for i in 0..4 {
+            let (px, py) = (x as f32 + (i as f32 + 0.5) / 4.0, y as f32 + (j as f32 + 0.5) / 4.0);
+            let cx = px.clamp(r, (length as f32 - r).max(r));
+            if (px - cx).powi(2) + (py - r).powi(2) <= r * r {
+                covered += 1;
+            }
+        }
+    }
+    covered
+}
+
+/// The bar, `width` x `height`, filled `filled` pixels from the left, over
+/// black: a track with round ends and on it a fill with round ends (at
+/// least a circle, once anything is made).
+fn bar_picture(width: u32, height: u32, filled: u32) -> Picture {
+    let fill = if filled == 0 { 0 } else { filled.clamp(height.min(width), width) };
+    let mut pixels = vec![[0u8; 3]; (width * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let track = capsule(x, y, width, height);
+            let on = if x < fill { capsule(x, y, fill, height) } else { 0 };
+            let p = &mut pixels[(y * width + x) as usize];
+            for c in 0..3 {
+                let under = u32::from(BAR_TRACK[c]) * (track - on.min(track));
+                p[c] = ((under + u32::from(BAR_FILL[c]) * on.min(track)) / 16) as u8;
+            }
+        }
+    }
+    Picture { width, height, pixels }
+}
+
 /// Where the prompts' box of `size` goes under the logo, if it fits.
 pub(crate) fn prompts_place(width: u32, height: u32, logo: [u32; 4], size: (u32, u32)) -> Option<(u32, u32)> {
     let y = logo[1] + logo[3] + (height as f32 * PROMPTS_GAP) as u32;
@@ -312,18 +349,18 @@ struct Drawn {
     buffer: ID3D12Resource,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     logo: [u32; 4],
-    /// The bar's track and fill, each a picture of the bar's size, and its place.
-    bar: [ID3D12Resource; 2],
+    /// The bar as last drawn (its filled pixels and picture), and its place.
+    bar: Option<(u32, ID3D12Resource)>,
     bar_place: [u32; 4],
 }
 
-/// A picture of one colour as an upload buffer of `texel`s.
-fn solid(host: &crate::host::Host, texel: Texel, width: u32, height: u32, colour: [u8; 3]) -> Option<ID3D12Resource> {
-    let picture = Picture { width, height, pixels: vec![colour; (width * height) as usize] };
+/// `picture` as an upload buffer of `texel`s.
+fn uploaded(host: &crate::host::Host, texel: Texel, picture: &Picture) -> Option<ID3D12Resource> {
+    let (width, height) = (picture.width, picture.height);
     let pitch = row_pitch(width);
     let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, pitch * u64::from(height))?;
     // SAFETY: the new buffer is mapped, `pitch` bytes a row for the picture's rows, and nothing reads it yet.
-    unsafe { encode(&picture, texel, data, pitch as usize) };
+    unsafe { encode(picture, texel, data, pitch as usize) };
     Some(buffer)
 }
 static DRAWN: Mutex<Option<Drawn>> = Mutex::new(None);
@@ -514,12 +551,21 @@ pub(crate) fn record(
         unsafe { encode(&picture, texel, data, pitch as usize) };
         let logo = logo().map_or([0, height / 3, width, 1], |l| logo_place(width, height, (l.width, l.height)));
         let place = bar_place(width, height, logo);
-        let bar = [solid(host, texel, place[2], place[3], BAR_TRACK)?, solid(host, texel, place[2], place[3], BAR_FILL)?];
-        *drawn = Some(Drawn { output, buffer, footprint: footprint(0, format, width, height), logo, bar, bar_place: place });
+        *drawn = Some(Drawn { output, buffer, footprint: footprint(0, format, width, height), logo, bar: None, bar_place: place });
     }
-    let d = drawn.as_ref()?;
-    let mut buffers = vec![d.buffer.clone(), d.bar[0].clone(), d.bar[1].clone()];
+    let d = drawn.as_mut()?;
     let held = crate::pipeline::hold_progress();
+    let bar = held.and_then(|(made, of)| {
+        let [_, _, bw, bh] = d.bar_place;
+        let filled = if of == 0 { 0 } else { (u64::from(bw) * made.min(of) / of) as u32 };
+        if d.bar.as_ref().is_none_or(|(had, _)| *had != filled) {
+            d.bar = Some((filled, uploaded(host, texel, &bar_picture(bw, bh, filled))?));
+        }
+        d.bar.as_ref().map(|(_, b)| b.clone())
+    });
+    let d = &*d;
+    let mut buffers = vec![d.buffer.clone()];
+    buffers.extend(bar.clone());
 
     let probe = if TICK.fetch_add(1, Ordering::Relaxed).is_multiple_of(PROBE_EVERY) && !PROBING.swap(true, Ordering::AcqRel) {
         to(state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -564,18 +610,10 @@ pub(crate) fn record(
     to(state, D3D12_RESOURCE_STATE_COPY_DEST);
     // SAFETY: an open list; the back buffer is a copy destination of the drawn picture's size.
     unsafe { list.CopyTextureRegion(&texture_at(back), 0, 0, 0, &buffer_at(&d.buffer, d.footprint), None) };
-    if let Some((made, of)) = held {
+    if let Some(bar) = &bar {
         let [bx, by, bw, bh] = d.bar_place;
-        let filled = if of == 0 { 0 } else { (u64::from(bw) * made.min(of) / of) as u32 };
-        let print = footprint(0, format, bw, bh);
-        // SAFETY: as above; the bar's place lies inside the back buffer and the boxes inside its pictures.
-        unsafe {
-            list.CopyTextureRegion(&texture_at(back), bx, by, 0, &buffer_at(&d.bar[0], print), None);
-            if filled > 0 {
-                let part = D3D12_BOX { left: 0, top: 0, front: 0, right: filled, bottom: bh, back: 1 };
-                list.CopyTextureRegion(&texture_at(back), bx, by, 0, &buffer_at(&d.bar[1], print), Some(&part));
-            }
-        }
+        // SAFETY: as above; the bar's place lies inside the back buffer.
+        unsafe { list.CopyTextureRegion(&texture_at(back), bx, by, 0, &buffer_at(bar, footprint(0, format, bw, bh)), None) };
     }
     if let (Some(([_, _, w, h], (px, py))), Some(pass)) = (moved, pass) {
         let from = buffer_at(&pass, footprint(0, format, w, h));
@@ -646,5 +684,27 @@ mod tests {
         assert_eq!(prompts_place(3840, 2160, logo, (500, 60)), Some((1670, 1141)));
         assert_eq!(prompts_place(3840, 2160, logo, (5000, 60)), None);
         assert_eq!(bar_place(3840, 2160, logo), [1517, 1141, 806, 12]);
+    }
+
+    #[test]
+    fn the_bar_has_round_ends() {
+        let (w, h) = (806, 12);
+        let at = |p: &Picture, x: u32, y: u32| p.pixels[(y * w + x) as usize];
+        let empty = bar_picture(w, h, 0);
+        assert_eq!(at(&empty, 0, 0), [0; 3], "the corner is clear");
+        assert_eq!(at(&empty, w - 1, h - 1), [0; 3]);
+        assert_eq!(at(&empty, w / 2, h / 2), BAR_TRACK, "the middle is the track");
+        assert!(at(&empty, 0, 3)[0] > 0 && at(&empty, 0, 3)[0] < BAR_TRACK[0], "the end is smoothed");
+        let first = bar_picture(w, h, 1);
+        assert_eq!(at(&first, h / 2, h / 2), BAR_FILL, "one pixel made shows a round dot");
+        assert_eq!(at(&first, h + 2, h / 2), BAR_TRACK);
+        let half = bar_picture(w, h, w / 2);
+        assert_eq!(at(&half, w / 4, h / 2), BAR_FILL);
+        assert_eq!(at(&half, w / 2 - 1, 0), BAR_TRACK, "the fill's end is round: its corner shows the track");
+        assert!(at(&half, w / 2 - 1, h / 2)[0] > BAR_TRACK[0], "the fill reaches its end in the middle");
+        assert_eq!(at(&half, w / 2 + 10, h / 2), BAR_TRACK);
+        let full = bar_picture(w, h, w);
+        assert_eq!(at(&full, w - h / 2, h / 2), BAR_FILL);
+        assert_eq!(at(&full, w - 1, 0), [0; 3], "the full bar keeps its round end");
     }
 }

@@ -342,16 +342,7 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
             let redrawn: &'static [u8] = Box::leak(drawn);
             kept.drawn.push(Drawn { original, redrawn });
             drop(kept);
-            match style {
-                Style::KeyCaps => tracing::info!(
-                    bytes = redrawn.len(),
-                    "prompts: key caps drawn into the icon movie"
-                ),
-                Style::PlayStation => tracing::info!(
-                    bytes = redrawn.len(),
-                    "prompts: PlayStation symbols drawn into the icon movie"
-                ),
-            }
+            tracing::info!(bytes = redrawn.len(), style = style.label(), "prompts: the icon movie redrawn");
             return Some(redrawn);
         }
         Err(Refusal::NotIconMovie) => return None,
@@ -418,14 +409,8 @@ fn serve(title: &Title, out: *mut UiString, name: UiString, memory: &InMemory) {
     // way the title's function has just assigned it; the text is copied.
     unsafe { (title.assign_string)(out, text.as_ptr()) };
     if !SERVED.swap(true, Ordering::Relaxed) {
-        match STYLE.get().copied().unwrap_or(Style::KeyCaps) {
-            Style::KeyCaps => {
-                tracing::info!("prompts: the title loads the icon movie with key caps");
-            }
-            Style::PlayStation => {
-                tracing::info!("prompts: the title loads the icon movie with PlayStation symbols");
-            }
-        }
+        let style = STYLE.get().copied().unwrap_or(Style::KeyCaps);
+        tracing::info!(style = style.label(), "prompts: the title loads the redrawn icon movie");
     }
 }
 

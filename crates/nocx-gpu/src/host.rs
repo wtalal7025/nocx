@@ -8446,7 +8446,7 @@ impl Host {
                 self.card_sent(crate::queues::GRAPHICS);
                 fence.SetEventOnCompletion(sent, event)?;
                 let _waiting = nocx_tracy::zone!("wait: the card (a level read back)");
-                WaitForSingleObject(event, INFINITE);
+                wait_long(event, "a level read back");
                 Ok(())
             })()
         };
@@ -8602,7 +8602,7 @@ impl Host {
                 self.card_sent(crate::queues::GRAPHICS);
                 fence.SetEventOnCompletion(sent, event)?;
                 let waiting = nocx_tracy::zone!("wait: the card (card copies fetched)");
-                WaitForSingleObject(event, INFINITE);
+                wait_long(event, "card copies fetched");
                 drop(waiting);
                 Ok(after)
             })()
@@ -10275,7 +10275,7 @@ impl Host {
                         #[cfg(not(feature = "diagnostics"))]
                         {
                             let _waiting = crate::submitzones::within(crate::submitzones::Kind::Landings);
-                            WaitForSingleObject(self.event, INFINITE);
+                            wait_long(self.event, "a host submission");
                         }
                         stood(started);
                         working(true);
@@ -12835,23 +12835,31 @@ fn unfinished_flights() {
     say_flights(&flights, "unfinished", 1, false);
 }
 
-/// Diagnostics: the rest of a wait for the card that already took long, in
-/// 1 s slices; a removed host device ends the run here. With vkd3d-proton's
-/// fault report or breadcrumbs on (`VKD3D_CONFIG=fault`, `breadcrumbs`) a
-/// removed device's fences stay where they were (its `command.c`,
-/// `d3d12_device_removed_unblocks_fences`), so the wait would never end.
-#[cfg(feature = "diagnostics")]
+/// The rest of a wait for the card, in 1 s slices; a removed host device or
+/// a failed wait ends the run here, and a wait on a device still there is
+/// said every minute. With vkd3d-proton's fault report or breadcrumbs on
+/// (`VKD3D_CONFIG=fault`, `breadcrumbs`) a removed device's fences stay
+/// where they were (its `command.c`, `d3d12_device_removed_unblocks_fences`),
+/// so the wait would never end; a hung card the kernel resets reads as removed.
 fn wait_long(event: HANDLE, what: &str) {
-    loop {
+    let started = std::time::Instant::now();
+    for slice in 1u64.. {
         // SAFETY: an event of ours.
-        if unsafe { WaitForSingleObject(event, 1000) } != windows::Win32::Foundation::WAIT_TIMEOUT {
-            return;
+        match unsafe { WaitForSingleObject(event, 1000) } {
+            windows::Win32::Foundation::WAIT_TIMEOUT => {}
+            windows::Win32::Foundation::WAIT_FAILED => {
+                fail(format_args!("the wait for the card failed while {what} waited: {}", windows::core::Error::from_thread()))
+            }
+            _ => return,
         }
         // SAFETY: a plain query.
         if let Some(host) = host()
             && unsafe { host.device.GetDeviceRemovedReason() }.is_err()
         {
             fail(format_args!("host GPU device removed while {what} waited for the card"));
+        }
+        if slice.is_multiple_of(60) {
+            tracing::warn!(what, secs = started.elapsed().as_secs(), "card wait: still not ended; the device is still there, waiting on");
         }
     }
 }
@@ -12861,7 +12869,9 @@ fn wait_long(event: HANDLE, what: &str) {
 /// again when it ends): a title that stops making frames with no other
 /// line then shows whether the card is what it waits for (a shader that
 /// does not end, a fence nothing signals) or not; a removed device found
-/// after that ends the run ([`wait_long`]).
+/// after that ends the run ([`wait_long`]). Without them the wait is in
+/// slices from the start: a hung card ends the run with its reason instead
+/// of holding the title's last frame on the screen.
 fn wait_card(event: HANDLE, what: &'static str) {
     let _noted = crate::stall::doing(crate::stall::Doing::CardWait, 0);
     #[cfg(feature = "diagnostics")]
@@ -12877,11 +12887,7 @@ fn wait_card(event: HANDLE, what: &'static str) {
         tracing::warn!(what, ms = started.elapsed().as_millis() as u64, "card wait: ended after all");
     }
     #[cfg(not(feature = "diagnostics"))]
-    {
-        let _ = what;
-        // SAFETY: an event of ours.
-        unsafe { WaitForSingleObject(event, INFINITE) };
-    }
+    wait_long(event, what);
 }
 
 /// Reads title memory at `src` into `dst`; false if a page of it is not

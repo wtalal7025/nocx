@@ -21,6 +21,8 @@ const DEFINE_SHAPE_3: u16 = 32;
 const DEFINE_SPRITE: u16 = 39;
 const PLACE_OBJECT_3: u16 = 70;
 const SYMBOL_CLASS: u16 = 76;
+const EXPORT_ASSETS: u16 = 56;
+const DO_ABC: u16 = 82;
 
 /// A tag header's length field when the real length follows as a `u32`.
 const LONG_TAG: u16 = 0x3F;
@@ -400,6 +402,299 @@ impl<'a> Movie<'a> {
         out.get_mut(4..8)?.copy_from_slice(&len);
         Some(out)
     }
+
+    /// Every character id the movie defines or exports.
+    fn character_ids(&self) -> std::collections::HashSet<u16> {
+        let mut ids: std::collections::HashSet<u16> = self.shape_counts.keys().copied().collect();
+        for tag in &self.tags {
+            if matches!(tag.code, DEFINE_SPRITE | DEFINE_BUTTON | DEFINE_BUTTON_2)
+                && let Some(id) = self.bytes.get(tag.body.clone()).and_then(|b| u16_at(b, 0))
+            {
+                ids.insert(id);
+            }
+        }
+        if let Some(classes) = self.classes() {
+            ids.extend(classes.into_iter().map(|(id, _)| id));
+        }
+        ids
+    }
+
+    /// A copy of the movie that also exports each copy's sprite, drawn anew
+    /// with fresh copies of the shapes it places, under the copy's class
+    /// name (`package.Name`). A class table entry alone draws nothing, so
+    /// each class is defined by a script block too ([`icon_classes_abc`]),
+    /// as the title's icon movie defines its `Main_Button_N` ones. `None`
+    /// when a sprite places anything but shapes defined once, when the
+    /// movie has no class table or script, or when ids run out.
+    #[must_use]
+    pub fn with_copies(&self, copies: &[SpriteCopy]) -> Option<Vec<u8>> {
+        if copies.is_empty() {
+            return Some(self.bytes.to_vec());
+        }
+        let mut taken = self.character_ids();
+        let mut next: u16 = 20_000;
+        let mut fresh = || -> Option<u16> {
+            while taken.contains(&next) {
+                next = next.checked_add(1)?;
+            }
+            taken.insert(next);
+            Some(next)
+        };
+        let sprite_bodies: HashMap<u16, &[u8]> = self.bodies(DEFINE_SPRITE).filter_map(|b| Some((u16_at(b, 0)?, b))).collect();
+        let shape_bodies: HashMap<u16, &[u8]> = self.bodies(DEFINE_SHAPE_3).filter_map(|b| Some((u16_at(b, 0)?, b))).collect();
+        let mut defined = Vec::new();
+        let mut exported = Vec::new();
+        for copy in copies {
+            let body = sprite_bodies.get(&copy.sprite)?;
+            let own = tags(body, 4..body.len())?;
+            let mut renamed: HashMap<u16, u16> = HashMap::new();
+            let mut sprite = Vec::with_capacity(body.len());
+            let id = fresh()?;
+            sprite.extend(id.to_le_bytes());
+            sprite.extend(body.get(2..4)?);
+            for tag in &own {
+                let mut bytes = body.get(tag.start..tag.body.end)?.to_vec();
+                let inner = tag.body.start - tag.start;
+                match tag.code {
+                    PLACE_OBJECT_2 if body.get(tag.body.start)? & PLACE_NAMES_CHARACTER != 0 => {
+                        let character = u16_at(body, tag.body.start + 3)?;
+                        if self.shape_counts.get(&character) != Some(&1) {
+                            return None;
+                        }
+                        let new = match renamed.get(&character) {
+                            Some(&new) => new,
+                            None => {
+                                let new = fresh()?;
+                                let mut shape = shape_bodies.get(&character)?.to_vec();
+                                shape.get_mut(..2)?.copy_from_slice(&new.to_le_bytes());
+                                long_tag(DEFINE_SHAPE_3, &shape, &mut defined)?;
+                                renamed.insert(character, new);
+                                new
+                            }
+                        };
+                        bytes.get_mut(inner + 3..inner + 5)?.copy_from_slice(&new.to_le_bytes());
+                    }
+                    PLACE_OBJECT | PLACE_OBJECT_3 => return None,
+                    _ => {}
+                }
+                sprite.extend(bytes);
+            }
+            long_tag(DEFINE_SPRITE, &sprite, &mut defined)?;
+            exported.push((id, copy.class.as_str()));
+        }
+        let grown = |body: &[u8]| -> Option<Vec<u8>> {
+            let count = u16_at(body, 0)?.checked_add(u16::try_from(exported.len()).ok()?)?;
+            let mut out = count.to_le_bytes().to_vec();
+            out.extend(body.get(2..)?);
+            for (id, class) in &exported {
+                out.extend(id.to_le_bytes());
+                out.extend(class.as_bytes());
+                out.push(0);
+            }
+            Some(out)
+        };
+        let mut out = Vec::with_capacity(self.bytes.len() + defined.len() + 1024);
+        out.extend(self.bytes.get(..self.first)?);
+        let (mut defined_written, mut classes, mut scripts) = (false, 0, 0);
+        for tag in &self.tags {
+            let body = self.bytes.get(tag.body.clone())?;
+            match tag.code {
+                EXPORT_ASSETS | SYMBOL_CLASS => {
+                    if !defined_written {
+                        out.extend(&defined);
+                        defined_written = true;
+                    }
+                    long_tag(tag.code, &grown(body)?, &mut out)?;
+                    classes += usize::from(tag.code == SYMBOL_CLASS);
+                }
+                DO_ABC if scripts == 0 => {
+                    out.extend(self.bytes.get(tag.start..tag.body.end)?);
+                    let names: Vec<&str> = exported.iter().map(|(_, class)| *class).collect();
+                    let mut block = 1u32.to_le_bytes().to_vec();
+                    block.extend(b"nocx_icons\0");
+                    block.extend(icon_classes_abc(&names)?);
+                    long_tag(DO_ABC, &block, &mut out)?;
+                    scripts += 1;
+                }
+                _ => out.extend(self.bytes.get(tag.start..tag.body.end)?),
+            }
+        }
+        if classes == 0 || scripts == 0 {
+            return None;
+        }
+        let len = u32::try_from(out.len()).ok()?.to_le_bytes();
+        out.get_mut(4..8)?.copy_from_slice(&len);
+        Some(out)
+    }
+}
+
+/// A sprite of a movie to export once more, drawn anew, under `class`
+/// ([`Movie::with_copies`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpriteCopy {
+    pub sprite: u16,
+    pub class: String,
+}
+
+/// Writes a tag with a long header.
+fn long_tag(code: u16, body: &[u8], out: &mut Vec<u8>) -> Option<()> {
+    out.extend(((code << 6) | LONG_TAG).to_le_bytes());
+    out.extend(u32::try_from(body.len()).ok()?.to_le_bytes());
+    out.extend(body);
+    Some(())
+}
+
+/// An ABC 46.16 block that defines each of `classes` (`package.Name`) as a
+/// subclass of `mx.core.SpriteAsset`, each in a script of its own, as the
+/// title's icon movie defines its `Main_Button_N` classes (Series 1.0.2.1;
+/// the layout of PengVIn's RICO, GPL-3.0). `None` when a name has no package.
+fn icon_classes_abc(classes: &[&str]) -> Option<Vec<u8>> {
+    fn u30(out: &mut Vec<u8>, mut v: u32) {
+        loop {
+            let byte = (v & 0x7F) as u8;
+            v >>= 7;
+            if v == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    let n = u32::try_from(classes.len()).ok()?;
+    let split: Vec<(&str, &str)> = classes.iter().map(|c| c.rsplit_once('.')).collect::<Option<_>>()?;
+    // Strings 1 to 11, then each class's.
+    let mut strings: Vec<String> = [
+        "",
+        "flash.events",
+        "EventDispatcher",
+        "flash.display",
+        "DisplayObject",
+        "InteractiveObject",
+        "DisplayObjectContainer",
+        "Sprite",
+        "mx.core",
+        "SpriteAsset",
+        "Object",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    let string = |s: &str, strings: &mut Vec<String>| -> u32 {
+        if let Some(i) = strings.iter().position(|t| t == s) {
+            return i as u32 + 1;
+        }
+        strings.push(s.to_owned());
+        strings.len() as u32
+    };
+    // Package namespaces of "", flash.events, flash.display and mx.core.
+    let mut namespaces: Vec<(u8, u32)> = vec![(0x16, 1), (0x16, 2), (0x16, 4), (0x16, 9)];
+    // Object, then the superclass chain from EventDispatcher to SpriteAsset (7).
+    let mut multinames: Vec<(u32, u32)> = vec![(1, 11), (2, 3), (3, 5), (3, 6), (3, 7), (3, 8), (4, 10)];
+    let (mut class_mn, mut protected) = (Vec::new(), Vec::new());
+    for (package, class) in &split {
+        let package_name = string(package, &mut strings);
+        namespaces.push((0x16, package_name));
+        let package_ns = namespaces.len() as u32;
+        let name = string(class, &mut strings);
+        multinames.push((package_ns, name));
+        class_mn.push(multinames.len() as u32);
+        let full = string(&format!("{package}:{class}"), &mut strings);
+        namespaces.push((0x18, full));
+        protected.push(namespaces.len() as u32);
+    }
+    let mut out = Vec::new();
+    out.extend(16u16.to_le_bytes());
+    out.extend(46u16.to_le_bytes());
+    // No integers, unsigned integers or doubles.
+    u30(&mut out, 0);
+    u30(&mut out, 0);
+    u30(&mut out, 0);
+    u30(&mut out, strings.len() as u32 + 1);
+    for s in &strings {
+        u30(&mut out, s.len() as u32);
+        out.extend(s.as_bytes());
+    }
+    u30(&mut out, namespaces.len() as u32 + 1);
+    for &(kind, name) in &namespaces {
+        out.push(kind);
+        u30(&mut out, name);
+    }
+    // No namespace sets.
+    u30(&mut out, 0);
+    u30(&mut out, multinames.len() as u32 + 1);
+    for &(ns, name) in &multinames {
+        out.push(0x07);
+        u30(&mut out, ns);
+        u30(&mut out, name);
+    }
+    // Three methods a class: its instance and class initialisers, its script's.
+    u30(&mut out, 3 * n);
+    for _ in 0..3 * n {
+        out.extend([0, 0, 0, 0]);
+    }
+    // No metadata.
+    u30(&mut out, 0);
+    u30(&mut out, n);
+    for i in 0..n as usize {
+        u30(&mut out, class_mn[i]);
+        u30(&mut out, 7);
+        // Sealed, with a protected namespace.
+        out.push(0x09);
+        u30(&mut out, protected[i]);
+        u30(&mut out, 0);
+        u30(&mut out, 3 * i as u32);
+        u30(&mut out, 0);
+    }
+    for i in 0..n {
+        u30(&mut out, 3 * i + 1);
+        u30(&mut out, 0);
+    }
+    u30(&mut out, n);
+    for i in 0..n {
+        u30(&mut out, 3 * i + 2);
+        // One trait: the class, in slot 1.
+        u30(&mut out, 1);
+        u30(&mut out, class_mn[i as usize]);
+        out.push(0x04);
+        u30(&mut out, 1);
+        u30(&mut out, i);
+    }
+    let body = |out: &mut Vec<u8>, method: u32, stack: u32, locals: u32, init: u32, max: u32, code: &[u8]| {
+        u30(out, method);
+        u30(out, stack);
+        u30(out, locals);
+        u30(out, init);
+        u30(out, max);
+        u30(out, code.len() as u32);
+        out.extend(code);
+        u30(out, 0);
+        u30(out, 0);
+    };
+    u30(&mut out, 3 * n);
+    for i in 0..n {
+        // getlocal0, pushscope, getlocal0, constructsuper 0, returnvoid
+        body(&mut out, 3 * i, 1, 1, 10, 11, &[0xd0, 0x30, 0xd0, 0x49, 0x00, 0x47]);
+        // getlocal0, pushscope, returnvoid
+        body(&mut out, 3 * i + 1, 1, 1, 9, 10, &[0xd0, 0x30, 0x47]);
+        // The script: the superclasses' scopes pushed, newclass, popped, the class put in its slot.
+        let mut code = vec![0xd0, 0x30, 0x5d];
+        u30(&mut code, class_mn[i as usize]);
+        for mn in 1..=7u32 {
+            code.push(0x60);
+            u30(&mut code, mn);
+            code.push(0x30);
+        }
+        code.push(0x60);
+        u30(&mut code, 7);
+        code.push(0x58);
+        u30(&mut code, i);
+        code.extend([0x1d; 7]);
+        code.push(0x68);
+        u30(&mut code, class_mn[i as usize]);
+        code.push(0x47);
+        body(&mut out, 3 * i + 2, 2, 1, 1, 9, &code);
+    }
+    Some(out)
 }
 
 /// A defined shape seen from outside: its bounds in twips, and the colour
@@ -945,6 +1240,70 @@ mod tests {
             Some(vec![(5, &b"first"[..]), (6, &b"second"[..])])
         );
         assert_eq!(Movie::parse(&cut).unwrap().classes(), None);
+    }
+
+    #[test]
+    fn a_copied_sprite_is_exported_with_fresh_shapes_and_a_class_script() {
+        let place = |depth: u8, character: u8| tag(PLACE_OBJECT_2, &[0b110, depth, 0, character, 0, 0]);
+        let own = [place(1, 1), place(2, 2), tag(SHOW_FRAME, &[]), tag(END, &[])].concat();
+        let sprite = [&[3, 0, 1, 0][..], &own].concat();
+        let table = [&[1, 0, 3, 0][..], b"a.b.Main_Button_5\0"].concat();
+        let original = movie(&[
+            long_tag(DEFINE_SHAPE_3, &[1, 0, 0xAA]),
+            long_tag(DEFINE_SHAPE_3, &[2, 0, 0xBB]),
+            tag(DEFINE_SPRITE, &sprite),
+            tag(super::DO_ABC, &[1, 0, 0, 0, b'x', 0]),
+            tag(SYMBOL_CLASS, &table),
+            tag(END, &[]),
+        ]);
+        let parsed = Movie::parse(&original).unwrap();
+        let copies = [super::SpriteCopy { sprite: 3, class: "a.b.Main_Button_205".to_owned() }];
+
+        let copied = parsed.with_copies(&copies).unwrap();
+
+        let movie = Movie::parse(&copied).unwrap();
+        let classes = movie.classes().unwrap();
+        assert_eq!(classes.len(), 2);
+        assert_eq!(classes[0], (3, &b"a.b.Main_Button_5"[..]));
+        let (copy, name) = classes[1];
+        assert_eq!(name, b"a.b.Main_Button_205");
+        let sprites = movie.sprites().unwrap();
+        let placed: Vec<u16> = sprites
+            .iter()
+            .find(|s| s.id == copy)
+            .unwrap()
+            .placements
+            .iter()
+            .map(|p| match p.change {
+                Change::Place(id) => id,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(placed.len(), 2);
+        assert!(placed.iter().all(|id| ![1, 2, 3].contains(id)), "fresh shapes");
+        for (id, look) in placed.iter().zip([0xAA, 0xBB]) {
+            assert_eq!(movie.shape_counts().get(id), Some(&1));
+            let body = movie.bodies(DEFINE_SHAPE_3).find(|b| super::u16_at(b, 0) == Some(*id)).unwrap();
+            assert_eq!(body[2], look, "the copy draws what the original draws");
+        }
+        assert_eq!(movie.shape_counts().get(&1), Some(&1), "the original keeps its shapes");
+        let scripts: Vec<&[u8]> = movie.bodies(super::DO_ABC).collect();
+        assert_eq!(scripts.len(), 2);
+        assert!(scripts[1].starts_with(b"\x01\0\0\0nocx_icons\0\x10\0\x2e\0"));
+        assert!(scripts[1].windows(15).any(|w| w == b"Main_Button_205"), "the script names the class");
+        assert_eq!(movie.with_copies(&[]).unwrap(), copied);
+    }
+
+    #[test]
+    fn a_movie_without_a_script_gets_no_copies() {
+        let own = [tag(PLACE_OBJECT_2, &[0b110, 1, 0, 1, 0, 0]), tag(END, &[])].concat();
+        let sprite = [&[3, 0, 1, 0][..], &own].concat();
+        let table = [&[1, 0, 3, 0][..], b"a.Main_Button_5\0"].concat();
+        let original =
+            movie(&[long_tag(DEFINE_SHAPE_3, &[1, 0]), tag(DEFINE_SPRITE, &sprite), tag(SYMBOL_CLASS, &table), tag(END, &[])]);
+        let copies = [super::SpriteCopy { sprite: 3, class: "a.Main_Button_205".to_owned() }];
+
+        assert_eq!(Movie::parse(&original).unwrap().with_copies(&copies), None);
     }
 
     #[test]

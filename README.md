@@ -138,9 +138,10 @@ The log of the last run is `~/.local/share/nocx/play.log`. Attach it to an
 | `No module named gi` | Install Python 3.10+ with GTK 4: `sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1` |
 | `Namespace Vte not available` | Optional library, safe to ignore: the launcher starts without it and shows install commands to run in your own terminal. To get the in-launcher terminal: `gir1.2-vte-3.91` (Debian/Ubuntu), `vte291-gtk4` (Fedora — not `vte291`, which is the GTK 3 build), `vte4` (Arch), `typelib-1_0-Vte-3_91` (openSUSE) |
 | Ray tracing silently off | Wine's old `d3dcompiler_47.dll` is still in place. Run `bash linux/setup.sh` |
-| Prompts show Xbox icons, not keys | `F10` → Controls → set Prompts to `keyboard` |
+| Button prompts show the wrong device | `F10` → Controls → Button prompts: `auto` follows the device you use last, `keyboard`, `controller`, or `off` for no icons (next start) |
 | Frame rate far below the table | Frame generation is on at 1440p. Turn it off |
 | Game asserts or aborts at start | Output below 1440p. Set it back in the Graphics tab |
+| Screen freezes or the desktop restarts mid-game (AMD) | Check `journalctl -k -b -1 \| grep amdgpu` for `ring ... timeout` and attach it with `play.log`. For a `ring comp_...` timeout, try `VKD3D_CONFIG=pipeline_library_app_cache,memory_allocator_skip_clear` in `~/.config/nocx/linux.env` (opt-in: an [AMD workaround from larp](https://git.larpcity.xyz/larpcity/larp), not a default) |
 | Controller not detected | Expected. Keyboard and mouse only for now |
 
 ## Building

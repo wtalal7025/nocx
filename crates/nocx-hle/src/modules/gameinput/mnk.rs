@@ -592,29 +592,35 @@ impl AutoCenterMode {
 
 /// Which HUD/menu button icons to display (applied at startup).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum PromptMode {
-    /// Keyboard & mouse keycaps when Mouse & keyboard is on; Xbox icons when off.
+pub enum PromptMode {
+    /// With Mouse & keyboard on, key caps or the pad's pictures by the device
+    /// used last, switched live; with it off, the pad's pictures.
     #[default]
     Auto,
-    /// Always show keyboard & mouse keycaps.
+    /// Always keyboard & mouse key caps.
     Keyboard,
-    /// Always keep the title's stock Xbox button icons.
-    Xbox,
+    /// Always the pad's pictures: Xbox, or PlayStation symbols with a
+    /// PlayStation pad connected.
+    Controller,
+    /// No button pictures; the prompts keep their words.
+    Off,
 }
 
 impl PromptMode {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::Keyboard => "keyboard",
-            Self::Xbox => "xbox",
+            Self::Controller => "controller",
+            Self::Off => "off",
         }
     }
 
     pub(crate) fn from_index(idx: usize) -> Self {
         match idx {
             1 => Self::Keyboard,
-            2 => Self::Xbox,
+            2 => Self::Controller,
+            3 => Self::Off,
             _ => Self::Auto,
         }
     }
@@ -623,15 +629,18 @@ impl PromptMode {
         match self {
             Self::Auto => 0,
             Self::Keyboard => 1,
-            Self::Xbox => 2,
+            Self::Controller => 2,
+            Self::Off => 3,
         }
     }
 
-    fn parse(v: &str) -> Option<Self> {
+    /// Also the names older builds wrote (`xbox`, `gamepad`: the pad's pictures).
+    pub fn parse(v: &str) -> Option<Self> {
         match v.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(Self::Auto),
-            "keyboard" | "keys" | "mnk" | "pc" => Some(Self::Keyboard),
-            "xbox" | "gamepad" | "controller" | "off" => Some(Self::Xbox),
+            "keyboard" | "keys" | "keycaps" | "kb" | "mnk" | "pc" => Some(Self::Keyboard),
+            "controller" | "pad" | "gamepad" | "xbox" | "playstation" | "ps" | "dualsense" => Some(Self::Controller),
+            "off" | "none" | "hidden" => Some(Self::Off),
             _ => None,
         }
     }
@@ -1150,15 +1159,11 @@ pub(crate) fn hooks_wanted() -> bool {
     })
 }
 
-/// Whether in-game Xbox button prompts should be redrawn as keyboard & mouse
-/// keycaps at startup (`Prompts = auto|keyboard|xbox` / `NOCX_PROMPTS`).
-pub fn want_key_prompts() -> bool {
+/// The button prompts asked for (`Prompts = auto|keyboard|controller|off` /
+/// `NOCX_PROMPTS`), and whether Mouse & keyboard is on (which `auto` follows).
+pub fn prompt_mode() -> (PromptMode, bool) {
     let b = current();
-    match b.prompts {
-        PromptMode::Auto => b.enabled,
-        PromptMode::Keyboard => true,
-        PromptMode::Xbox => false,
-    }
+    (b.prompts, b.enabled)
 }
 
 /// Maps the active `bindings.ini` keys onto `nocx_game::prompts::PadControl`

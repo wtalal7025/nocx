@@ -315,6 +315,14 @@ PRELOAD_THREADS = {
     "8": "8 threads",
 }
 
+# Button prompts (NOCX_PROMPTS). `xbox` from older launchers reads as controller.
+PROMPTS = {
+    "auto": "Auto (follows the device you use)",
+    "keyboard": "Keyboard keys",
+    "controller": "Controller buttons",
+    "off": "Off (no button icons)",
+}
+
 LANGUAGES = {
     "default": "Game default",
     "en": "English",

@@ -42,7 +42,7 @@ pub fn install_dualsense_triggers() {
     playstation::install_hook();
 }
 
-pub use mnk::{printed_letters, prompt_keys, prompt_keys_driving, want_key_prompts};
+pub use mnk::{PromptMode, printed_letters, prompt_keys, prompt_keys_driving, prompt_mode};
 pub use native_mouse::{
     MapDragStep, adjust_mouse_sensitivity, apply_effective_capture, cached_radial_wheel_active,
     has_pending_menu_hover, is_map_dragging, is_ui_map_button_held, map_drag_invert,
@@ -146,6 +146,37 @@ impl PadState {
 /// A pad of the host's (not the script, not the keyboard) has pressed
 /// something since the start.
 static HOST_PAD_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the device used last is a pad (pressed past its rest) rather
+/// than the keyboard or mouse (a key newly pressed, the mouse moved or
+/// clicked): what live prompts show (`crate::iconswap`). Keyboard until a
+/// pad is used.
+static PAD_IN_USE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the player used a pad last, not the keyboard or mouse.
+pub fn pad_in_use() -> bool {
+    PAD_IN_USE.load(Ordering::Relaxed)
+}
+
+/// Follows the device in use from one poll: a pad pressed wins over keys
+/// held, and keys count only when one is newly down (`held` is the keys
+/// down at the poll before), so a key held while the pad plays does not
+/// switch back.
+fn follow_device(pad_pressed: bool, keys: &[KeyState], mouse: bool, held: &mut Vec<u8>) {
+    let fresh = keys.iter().any(|k| !held.contains(&k.virtual_key));
+    held.clear();
+    held.extend(keys.iter().map(|k| k.virtual_key));
+    let pad = if pad_pressed {
+        true
+    } else if fresh || mouse {
+        false
+    } else {
+        return;
+    };
+    if PAD_IN_USE.swap(pad, Ordering::Relaxed) != pad {
+        tracing::info!(pad, "input: the device in use changed (live prompts follow)");
+    }
+}
 /// Per host slot: the times the host's state for it changed (its packet
 /// number), since the last report.
 static HOST_PACKETS: [AtomicU64; PADS] = [const { AtomicU64::new(0) }; PADS];
@@ -864,6 +895,8 @@ impl State {
         static LAST_PAD: AtomicU64 = AtomicU64::new(0);
         static LAST_KEY: AtomicU64 = AtomicU64::new(0);
         let pad_pressed = pads.iter().flatten().any(PadState::pressed);
+        static HELD: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        follow_device(pad_pressed, &keys, overlay.pad.pressed(), &mut lock(&HELD));
         let keyboard = keyboard_value(mouse::controls_mode(), any_pad, pad_pressed, now, keys, &LAST_PAD, &LAST_KEY);
         self.update(devices, KEYBOARD, keyboard, now, &mut events);
         events

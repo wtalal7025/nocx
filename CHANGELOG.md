@@ -22,7 +22,27 @@ RDNA 2 and 3 were not tested.
   stands under the logo instead of across the top of the picture.
 - **No compile bar during play.** Pipelines the game first uses in play are
   still compiled, in the background, but the bar no longer appears over the
-  game. `NOCX_PIPELINE_BAR=1` brings it back.
+  game. `NOCX_PIPELINE_BAR=1` brings it back. The bar's ends are round.
+- **Button prompts follow the device you use.** `NOCX_PROMPTS` (and the
+  launcher's and the F10 menu's Button prompts) take `auto`, `keyboard`,
+  `controller` or `off`. With `auto` and mouse and keyboard on, prompts show
+  key caps while you use keyboard and mouse and the controller's buttons
+  from the moment you press one on a pad (PlayStation pictures for a
+  DualShock 4 or DualSense). A prompt already on screen keeps its picture
+  until the game draws it again. `off` shows no button pictures. The old
+  value `xbox` reads as `controller`.
+
+### Fixed
+
+- **Negative ray minimum distances.** A ray-query site whose
+  minimum distance is a register could be handed a negative value, which
+  the driver may not take. The minimum is now clamped at zero when it can
+  be negative (larp `67f33f4`).
+- **Waits on the card no longer hang forever when the device is lost.**
+  The long waits for read-backs, card copies and submissions now check for
+  a removed device every second and stop the run with that reason, and
+  warn every minute while they wait on a device still present (as larp
+  does).
 
 ### Performance
 
@@ -53,7 +73,10 @@ RDNA 2 and 3 were not tested.
 The first screen follows PengVIn's (logo on black, the game's prompts moved
 under it); nocx's is its own code. Ports and ideas from Jaxe (12.10.1
 translator), MiniXS (tiles behind copies), VictoryArch VA-1.1.4 (pipeline
-preload) and freaky-larp 2.1.0 (ReBAR copies, opt-in).
+preload) and freaky-larp 2.1.0 (ReBAR copies, opt-in). The controller
+pictures beside key caps follow PengVIn's RICO layout (icon classes in an
+ActionScript block); the ray minimum clamp and the bounded waits come from
+larp. All three are GPL-3, like nocx.
 
 ## v0.0.4 — 2026-12-08
 

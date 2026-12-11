@@ -249,3 +249,12 @@ Prepare timer + 32-entry marker `~/.local/share/nocx/prepared.txt`, sixm toggle)
 - changelog v0.0.5; package.sh: refuses bin/nocx.exe != target build (bin held the Dec 8 v0.0.4 exe), drops bin/fsr-hlx.
 - dist/nocx-v0.0.5-linux-x86_64.tar.gz sha256 67a22d95af0641264f7c0bc6299984c1c256ec151c537215df6e7a656172a481, nocx.exe 89eff906d9000eac. Not tagged, not published.
 - Next: Phase 2 (port PengVIn GFX10->SPIR-V + Vulkan backend; needs patched Mesa shipped).
+
+## Pre-Phase-2 polish (2026-12-11 15:00-16:40, ACT; uncommitted at time of writing)
+- splash.rs: bar is a 4x4-supersampled capsule (track + fill), re-uploaded only when filled px change. Test the_bar_has_round_ends.
+- Prompts: NOCX_PROMPTS auto|keyboard|controller|off (xbox -> controller). Auto+MnK = Style::Live: key caps in place + copies of each pad sprite exported at 200+n (gfx.rs with_copies, ABC class block per RICO); iconswap serves 200+n while gameinput::pad_in_use(). Off = Style::Hidden (empty shapes). Launcher ComboRow "Button prompts"; F10 menu row 4 choices.
+- larp ports: rayquery TMin clamp (67f33f4); host.rs wait_long polls device removal each 1 s (no hard exit while device present).
+- Checks: cargo xwin test nocx-formats 46, nocx-gpu 154, nocx-hle 74, nocx-shader 10 pass; nocx-game 61/62 (font glyph test needs Segoe UI Symbol under wine; pre-existing). Release build ok.
+- Game runs (vc70 route, release 15:36): prompts-check2-20261211-154646 3/3 reached world, 34.7 fps median, 5% lows 26.8 (today's 3-run sets 34.1-34.6). prompts-check-20261211-153627: 2/3 stalled on the picker (11 draws, clicker lost the window after 4 clicks); same stall seen before these changes (ng2 13:29, fs-* 04:00). Logs: icon movie redrawn 53858 bytes; with the script's pad, iconswap served asked=25,30..33 -> 225,230..233 pad=true. Not seen on screen (no screenshot).
+- Shader 0873f80dd84a3c5c (the only t-min register sites) is replaced by Larp/bin/shader-replace-merged on this machine, so the clamp is not exercised here.
+- VRAM (sysfs card1, 5 s): vram-soak-20261211-155511 (12 min, player idle after 95 s route): 11.6 -> 13.6 GB, +191 MB/min from min 3, flat 10->11 min; GTT flat ~1.03 GB; RSS +70 MB/min. Layer host copies flat (~6400, 985 MB), deferred releases drain; RT tiles 150 -> 280 MB. Remaining growth unattributed. 30-min soak: vram-soak30-*.

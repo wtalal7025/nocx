@@ -5,7 +5,7 @@
 //! The query of a site without a candidate body, under the instruction's lane guard:
 //!
 //! ```text
-//! ray valid (no NaN among t min, t max, origin, direction; t min <= t max):
+//! ray valid (no NaN among t min, t max, origin, direction; max(t min, 0) <= t max):
 //!     q = AllocateRayQuery(flags); TraceRayInline(q, structure, flags, mask, ray)
 //!     while Proceed(q) {}      (triangles only, all opaque: no candidate to look at)
 //!     hit = CommittedStatus(q) == triangle
@@ -38,6 +38,11 @@ use crate::native::RootType;
 /// triangle-only traversal fast path.
 const RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES: u32 = 0x200;
 
+/// Whether a site's t min may be negative, `-0.0` or NaN: all but a constant at or above `+0.0`.
+fn may_be_negative(tmin: &Tmin) -> bool {
+    !matches!(*tmin, Tmin::Const(f) if f >= 0.0 && !f.is_sign_negative())
+}
+
 /// What [`Lower::ray_query`] gives.
 struct Traced {
     /// Whether it hit (false in lanes it does not run).
@@ -53,6 +58,8 @@ struct Ray {
     origin: [V; 3],
     direction: [V; 3],
     tmin: V,
+    /// Whether t min may be negative (not a constant at or above +0.0).
+    clamp_tmin: bool,
     /// As dwords: origin, direction, t min, t max.
     ray: [V; 8],
 }
@@ -117,13 +124,13 @@ impl<'a> Lower<'a> {
     /// The query of site `s` in the lanes `guard` lets through ([`Traced`]). Ends in a block
     /// of its own (`self.cur`).
     fn ray_query(&mut self, inst: &Inst, s: Synthetic, site: &sites::Site, guard: Option<V>) -> Result<Traced, Why> {
-        let Ray { handle, tmax, origin, direction, tmin, ray: _ } = self.site_ray(inst, s, site)?;
+        let Ray { handle, tmax, origin, direction, tmin, clamp_tmin, ray: _ } = self.site_ray(inst, s, site)?;
         let (i1, i32t, f32t, void) = (self.s.t.i1, self.s.t.i32, self.s.t.f32, self.s.t.void);
         let fls = self.s.m.bool(false);
         let no_t = self.s.m.f32(0);
         let gate = self.begin_guarded(guard);
         let c = self.cur;
-        let valid = self.ray_valid(tmin, tmax, origin, direction);
+        let (valid, tmin) = self.ray_valid(tmin, clamp_tmin, tmax, origin, direction);
         let (trace, walk, done, join) =
             (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
         self.s.m.terminate(c, Term::CondBr(valid, trace, join));
@@ -183,6 +190,7 @@ impl<'a> Lower<'a> {
                 self.i32_of(v)?
             }
         };
+        let clamp_tmin = may_be_negative(&site.tmin);
         bits.push(tmin_bits);
         let x: Vec<V> = bits.iter().map(|&b| self.as_float(b)).collect();
         Ok(Ray {
@@ -191,20 +199,33 @@ impl<'a> Lower<'a> {
             origin: [x[1], x[2], x[3]],
             direction: [x[4], x[5], x[6]],
             tmin: x[7],
+            clamp_tmin,
             // (as samples keep it: origin, direction, t min, t max)
             ray: [bits[1], bits[2], bits[3], bits[4], bits[5], bits[6], bits[7], bits[0]],
         })
     }
 
-    /// Whether the ray is valid: every input ordered, t min <= t max (in `self.cur`).
-    fn ray_valid(&mut self, tmin: V, tmax: V, origin: [V; 3], direction: [V; 3]) -> V {
+    /// Whether the ray is valid (every input ordered, t min <= t max) and the t min to trace
+    /// (in `self.cur`). A t min that may be negative is traced as `tmin > 0 ? tmin : +0.0`:
+    /// a ray query's t min must not be negative, and `-0.0` must come out `+0.0` (an `FMax`
+    /// can give `-0.0` on some drivers).
+    fn ray_valid(&mut self, tmin: V, clamp_tmin: bool, tmax: V, origin: [V; 3], direction: [V; 3]) -> (V, V) {
         let c = self.cur;
-        let mut valid = self.s.m.cmp(c, pred::OLE, tmin, tmax);
+        let (mut valid, tmin) = if clamp_tmin {
+            let ordered = self.s.m.cmp(c, pred::ORD, tmin, tmin);
+            let zero = self.s.m.f32(0);
+            let above = self.s.m.cmp(c, pred::OGT, tmin, zero);
+            let tmin = self.s.m.select(c, above, tmin, zero);
+            let in_order = self.s.m.cmp(c, pred::OLE, tmin, tmax);
+            (self.s.m.bin(c, Bin::And, ordered, in_order), tmin)
+        } else {
+            (self.s.m.cmp(c, pred::OLE, tmin, tmax), tmin)
+        };
         for &v in origin.iter().chain(&direction) {
             let ordered = self.s.m.cmp(c, pred::ORD, v, v);
             valid = self.s.m.bin(c, Bin::And, valid, ordered);
         }
-        valid
+        (valid, tmin)
     }
 
     /// The root parameter slot and table dword of the structure view the scalar load at
@@ -230,12 +251,13 @@ impl<'a> Lower<'a> {
     /// lanes of the guard whose ray is valid; diagnostics builds count them.
     fn ray_trace(&mut self, inst: &Inst, b: usize, i: usize, s: Synthetic, site: &sites::Site) -> Result<(), Why> {
         let guard = self.guard(b, i)?;
-        let Ray { handle, tmax, origin, direction, tmin, ray } = self.site_ray(inst, s, site)?;
+        let Ray { handle, tmax, origin, direction, tmin, clamp_tmin, mut ray } = self.site_ray(inst, s, site)?;
         let (i32t, void) = (self.s.t.i32, self.s.t.void);
         let c = self.cur;
         let flags = self.s.m.i32(site.flags | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES);
         let rq = self.s.op(c, "allocateRayQuery", Attr::NoUnwind, i32t, 178, &[flags]);
-        let valid = self.ray_valid(tmin, tmax, origin, direction);
+        let (valid, tmin) = self.ray_valid(tmin, clamp_tmin, tmax, origin, direction);
+        ray[6] = self.as_int(tmin);
         let traced = match guard {
             Some(g) => self.s.m.bin(c, Bin::And, g, valid),
             None => valid,
@@ -533,5 +555,20 @@ impl<'a> Lower<'a> {
         }
         self.s.m.terminate(store, Term::Br(join));
         self.cur = join;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_non_negative_constant_t_min_is_traced_as_it_is() {
+        assert!(!may_be_negative(&Tmin::Const(0.0)));
+        assert!(!may_be_negative(&Tmin::Const(0.01)));
+        assert!(may_be_negative(&Tmin::Const(-0.0)));
+        assert!(may_be_negative(&Tmin::Const(-0.5)));
+        assert!(may_be_negative(&Tmin::Const(f32::NAN)));
+        assert!(may_be_negative(&Tmin::Reg { reg: 7, test: 0 }));
     }
 }
