@@ -52,6 +52,7 @@ LABEL=""
 RUNS=3
 SECONDS_PER_RUN=90
 SETTLE=60
+CLICK_TIMEOUT=300
 MIN_DRAWS=3000
 OUT_DIR="$REPO_ROOT/.temp/perf"
 KEEP=0
@@ -74,7 +75,10 @@ Usage: tools/perf_run.sh --label NAME [options]
   --label NAME       Name for this measurement set (required).
   --runs N           Number of runs (default 3).
   --seconds N        Seconds of gameplay to sample per run (default 90).
-  --settle N         Seconds to wait after launch before sampling (default 60).
+  --settle N         Seconds to wait after launch before sampling (default 60);
+                     with the picker clicked, after the heavy scene shows.
+  --click-timeout N  Seconds the picker clicker may take to reach a heavy
+                     scene (default 300; a cold cache holds the picker longer).
   --min-draws N      A run needs at least one window at this draw count to
                      count as a heavy scene (default 3000).
   --out DIR          Where to put the logs (default .temp/perf).
@@ -129,6 +133,7 @@ while [[ $# -gt 0 ]]; do
     --runs) RUNS="${2:?--runs needs a count}"; shift 2 ;;
     --seconds) SECONDS_PER_RUN="${2:?--seconds needs a count}"; shift 2 ;;
     --settle) SETTLE="${2:?--settle needs a count}"; shift 2 ;;
+    --click-timeout) CLICK_TIMEOUT="${2:?--click-timeout needs a count}"; shift 2 ;;
     --min-draws) MIN_DRAWS="${2:?--min-draws needs a count}"; shift 2 ;;
     --out) OUT_DIR="${2:?--out needs a path}"; shift 2 ;;
     --fsr-payload) FSR_PAYLOAD="${2:?--fsr-payload needs amd or hlx}"; shift 2 ;;
@@ -267,26 +272,24 @@ for run in $(seq 1 "$RUNS"); do
   # The profile picker waits for a left mouse click (pad input does nothing on
   # it). The clicker watches the log and clicks the middle of the game's
   # window until a heavy scene shows, then stops; it never clicks in gameplay.
-  # Settle waits for that instead of for a fixed time: a run that is still on
-  # the picker when the window opens would sample 11 draws/frame.
+  # Settle starts once the clicker has seen the heavy scene (or given up): a
+  # run that is still on the picker when the window opens would sample 11
+  # draws/frame, and the route's steps count from the world's load.
   CLICKER=""
   if [[ "$CLICK_PICKER" -eq 1 ]]; then
     printf '  clicking the profile picker until a heavy scene shows\n'
     set +e
     python3 "$REPO_ROOT/tools/perf_click.py" --log "$LIVE_LOG" \
-      --min-draws "$MIN_DRAWS" --timeout "$SETTLE" >"$SET_DIR/run${run}.click" 2>&1 &
+      --min-draws "$MIN_DRAWS" --timeout "$CLICK_TIMEOUT" >"$SET_DIR/run${run}.click" 2>&1 &
     CLICKER=$!
+    wait "$CLICKER" 2>/dev/null
+    printf '  clicker: %s\n' "$(tail -n 1 "$SET_DIR/run${run}.click")"
+    CLICKER=""
     set -e
   fi
 
   printf '  settling %s s\n' "$SETTLE"
   sleep "$SETTLE"
-
-  if [[ -n "$CLICKER" ]]; then
-    kill "$CLICKER" 2>/dev/null || true
-    wait "$CLICKER" 2>/dev/null || true
-    CLICKER=""
-  fi
 
   printf '  sampling %s s\n' "$SECONDS_PER_RUN"
   sleep "$SECONDS_PER_RUN"
