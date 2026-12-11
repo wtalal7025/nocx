@@ -247,6 +247,16 @@ for run in $(seq 1 "$RUNS"); do
   printf '=== run %s/%s ===\n' "$run" "$RUNS"
   printf '  launching; get into the heavy scene now\n'
 
+  # NOCX_PERF_BEFORE_RUN: a command run before each launch. The title
+  # autosaves while it runs, so a route that starts from a save needs that
+  # save put back each time, or every run starts where the last one ended.
+  if [[ -n "${NOCX_PERF_BEFORE_RUN:-}" ]]; then
+    if ! bash -c "$NOCX_PERF_BEFORE_RUN"; then
+      printf 'error: NOCX_PERF_BEFORE_RUN failed before run %s\n' "$run" >&2
+      exit 1
+    fi
+  fi
+
   # --no-tail: the script reads the log itself, and a second tail would
   # fight the file the game is writing.
   set +e
