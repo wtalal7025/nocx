@@ -23,6 +23,7 @@ use nocx_formats::gfx::{
 
 #[cfg(windows)]
 mod font;
+mod gamefont;
 #[cfg(windows)]
 pub mod hook;
 mod playstation;
@@ -218,13 +219,13 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         0x05 => "M4",
         0x06 => "M5",
         VK_BACK => "\u{232B}",
-        VK_TAB => "Tab",
+        VK_TAB => "TAB",
         VK_RETURN => "\u{21B5}",
-        0x10 | 0xA0 | 0xA1 => "Shift",
-        0x11 | 0xA2 | 0xA3 => "Ctrl",
-        0x12 | 0xA4 | 0xA5 => "Alt",
-        VK_ESCAPE => "Esc",
-        0x20 => "Space",
+        0x10 | 0xA0 | 0xA1 => "SHIFT",
+        0x11 | 0xA2 | 0xA3 => "CTRL",
+        0x12 | 0xA4 | 0xA5 => "ALT",
+        VK_ESCAPE => "ESC",
+        0x20 => "SPACE",
         VK_LEFT => "\u{2190}",
         VK_UP => "\u{2191}",
         VK_RIGHT => "\u{2192}",
@@ -637,6 +638,8 @@ pub(crate) fn key_caps(
             glyphs.insert(character, found);
         }
     }
+    let narrow: HashMap<char, Glyph> =
+        asked.iter().filter_map(|&character| Some((character, gamefont::narrow(character)?))).collect();
     let mut bodies: Vec<ShapeBody> = Vec::new();
     for (number, shapes) in &icons {
         // The back shape becomes the cap, the next one the label, and any
@@ -647,7 +650,14 @@ pub(crate) fn key_caps(
         let Some(keys) = controls(*number).and_then(input_labels) else {
             continue;
         };
-        let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
+        // Words in the narrow cut, as the title sets its own; single keys
+        // in the bold one.
+        let word = keys.iter().any(|key| key.chars().count() >= 3);
+        let Some(label) = word
+            .then(|| label(&keys, &narrow))
+            .flatten()
+            .or_else(|| label(&keys, &glyphs))
+            .and_then(|label| gfx::shape(*front, BLACK, &label))
         else {
             continue;
         };
@@ -1253,8 +1263,8 @@ mod tests {
 
         key_caps(&icon_movie(&known_icons()), &counting).unwrap();
 
-        // Arrows 4, letters 16, "Esc" and "Tab" 5 more, Enter and Backspace 2.
-        assert_eq!(asked.get(), 27);
+        // Arrows 4, letters 16, "ESC" and "TAB" 2 more (S, B), Enter and Backspace 2.
+        assert_eq!(asked.get(), 24);
     }
 
     #[test]
@@ -1262,7 +1272,7 @@ mod tests {
         for control in ICONS.iter().flat_map(|(_, controls)| controls.iter()) {
             assert!(key_label(fallback_key(*control)).is_some(), "{control:?}");
         }
-        assert_eq!(key_label(0x1B), Some("Esc"));
+        assert_eq!(key_label(0x1B), Some("ESC"));
         assert_eq!(key_label(b'Q'), Some("Q"));
         assert_eq!(key_label(0x70), None);
     }
@@ -1276,9 +1286,9 @@ mod tests {
             (PadControl::X, vec![0x20]),
             (PadControl::Y, vec![b'5']),
         ];
-        assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(vec!["Shift"]));
+        assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(vec!["SHIFT"]));
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightTrigger]), Some(vec!["LMB"]));
-        assert_eq!(labels_for(Some(&bound), &[PadControl::X, PadControl::Y]), Some(vec!["Space", "5"]));
+        assert_eq!(labels_for(Some(&bound), &[PadControl::X, PadControl::Y]), Some(vec!["SPACE", "5"]));
         // Not bound (the right stick is the mouse): the gamepad picture stays.
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightStickUp]), None);
         // Without bindings, the stand-in pad's keys.
@@ -1336,7 +1346,7 @@ mod tests {
 
     #[test]
     fn two_keys_of_four_characters_stay_in_one_row() {
-        let contours = label(&["Esc", "\u{21B5}"], &squares("Esc\u{21B5}")).unwrap();
+        let contours = label(&["ESC", "\u{21B5}"], &squares("ESC\u{21B5}")).unwrap();
 
         assert_eq!(contours.len(), 4);
         assert!(

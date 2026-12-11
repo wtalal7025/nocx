@@ -31,8 +31,24 @@ RDNA 2 and 3 were not tested.
   DualShock 4 or DualSense). A prompt already on screen keeps its picture
   until the game draws it again. `off` shows no button pictures. The old
   value `xbox` reads as `controller`.
+- **Key caps in the game's own lettering.** Labels are drawn with the
+  game's art-deco face (single keys in its bold cut, words such as SHIFT in
+  its condensed cut, all capitals as the game sets its prompts), taken from
+  the game's font library as it loads. Before, they asked the host for
+  Segoe UI, which Proton prefixes lack, so Wine drew them in a serif face.
+  The arrows and the Enter and Backspace signs are drawn by Dragon.
+- **Dragon.** The build is now called Dragon: the first screen's logo, the
+  window title, the overlay and the launcher. Settings (`NOCX_*`), folders
+  and `nocx.exe` keep their names, so existing setups keep working.
 
 ### Fixed
+
+- **Root constant buffers without a host copy read zeros.** Before, their
+  parameter was left unset, which after a root signature change reads at
+  address 0. A GPU page fault at address 0 was seen once in 13 minutes of
+  play (a ring reset here; on a kernel without per-ring reset, a full GPU
+  reset that restarts the desktop). This path is one way to that fault; it
+  is not yet shown to be the one.
 
 - **Negative ray minimum distances.** A ray-query site whose
   minimum distance is a register could be handed a negative value, which

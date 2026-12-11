@@ -101,6 +101,8 @@ enum Root {
     View(u64, u64),
 }
 
+/// Root constant buffers bound to zeros for want of a host copy.
+static ROOT_CBV_ZEROS: AtomicU64 = AtomicU64::new(0);
 static REC_PARTS: [crate::prof::Counter; 4] = [const { crate::prof::Counter::new(0) }; 4];
 static DRAW_PARTS: [crate::prof::Counter; 4] = [const { crate::prof::Counter::new(0) }; 4];
 static SC_STATS: [crate::prof::Counter; 7] = [const { crate::prof::Counter::new(0) }; 7];
@@ -3896,12 +3898,13 @@ impl State {
                     let Some(&Root::View(address, size)) = self.roots_ref(compute).get(usize::from(slot))
                     else {
                         once!(slot, "root view: a shader reads one the title did not set");
-                        // A root view left unset is undefined: zeros.
-                        if srv {
-                            let Some(z) = crate::shadow::zeros() else { return false };
-                            // SAFETY: an open list; zeros buffer lives for process.
-                            unsafe { self.sent.set(list, compute, param, Arg::Srv, z) };
-                        }
+                        // A root view left unset is undefined: zeros. A
+                        // constant buffer left unset reads at address 0 on the
+                        // host, a GPU page fault.
+                        let Some(z) = crate::shadow::zeros() else { return false };
+                        let kind = if srv { Arg::Srv } else { Arg::Cbv };
+                        // SAFETY: an open list; zeros buffer lives for process.
+                        unsafe { self.sent.set(list, compute, param, kind, z) };
                         continue;
                     };
                     if srv {
@@ -3948,8 +3951,19 @@ impl State {
                         let (gpu, _copied, cacheable) = root_view_fast(list, &mut self.memo, address, size);
                         (gpu, cacheable)
                     };
-                    let Some(gpu) = gpu else {
-                        continue;
+                    // Without a host copy the parameter would keep what the
+                    // list had, or nothing after a root signature was set:
+                    // the shader's constant loads then read at address 0 and
+                    // the card faults. Zeros instead, as a null view reads.
+                    let Some(gpu) = gpu.or_else(|| {
+                        once!(address = format_args!("{address:#x}"), "root constant buffer: no host copy of its memory, it reads zeros");
+                        let n = ROOT_CBV_ZEROS.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n.is_power_of_two() {
+                            tracing::info!(n, "root constant buffers bound to zeros so far");
+                        }
+                        crate::shadow::zeros()
+                    }) else {
+                        return false;
                     };
                     #[cfg(not(feature = "diagnostics"))]
                     if cacheable {

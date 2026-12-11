@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/nocx-logo.png" alt="nocx" width="800">
+<img src="docs/assets/dragon-logo.png" alt="Dragon" width="800">
 
 <a href="https://github.com/wtalal7025/nocx/releases/latest">
   <img src="docs/assets/nocx-download.png" alt="Download the latest release" width="420">

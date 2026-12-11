@@ -119,7 +119,7 @@ class Launcher(Adw.Application):
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         window = Adw.ApplicationWindow(application=self)
         window.add_css_class("nocx")
-        window.set_title("Nocx")
+        window.set_title("Dragon")
         window.set_default_size(1180, 780)
         window.set_content(self.build(window))
         window.present()
@@ -193,7 +193,7 @@ class Launcher(Adw.Application):
         side_header.set_show_title(False)
         side_view.add_top_bar(side_header)
         side_view.set_content(side_box)
-        sidebar = Adw.NavigationPage.new(side_view, "Nocx")
+        sidebar = Adw.NavigationPage.new(side_view, "Dragon")
         sidebar.add_css_class("sidebar-pane")
 
         content_view = Adw.ToolbarView()

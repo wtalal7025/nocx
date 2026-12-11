@@ -93,14 +93,21 @@ def last_draws(path: str, since: float) -> int | None:
 
 
 def game_window(d: display.Display):
-    """The game's own window: the largest viewable one named for nocx."""
+    """The game's own window: the largest viewable one of Proton's class
+    (`steam_app_default`), or titled with the layer's frame line.
+
+    Not by "nocx" in the name: an editor showing a file of this tree has it
+    in its title too, and was clicked in place of the game.
+    """
     screen = d.screen(0)
     found = []
 
     def walk(window):
         try:
             name = window.get_wm_name() or ""
-            if "nocx" in name:
+            classes = window.get_wm_class() or ()
+            ours = "steam_app_default" in classes or " | Dragon " in name or " | nocx " in name
+            if ours:
                 geometry = window.get_geometry()
                 if window.get_attributes().map_state == 2:
                     found.append((geometry.width * geometry.height, window, geometry))

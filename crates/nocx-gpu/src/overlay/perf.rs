@@ -602,7 +602,7 @@ mod sampler {
             }
             // The release (the launcher passes version.txt): testers asked which build a screenshot shows.
             if let Some(v) = std::env::var("NOCX_RELEASE").ok().filter(|v| !v.trim().is_empty()) {
-                rows.push(Row { band: Band::Plain, spans: vec![span(0, format!("nocx {}", v.trim()), Tone::Dim)] });
+                rows.push(Row { band: Band::Plain, spans: vec![span(0, format!("Dragon {}", v.trim()), Tone::Dim)] });
             }
             Panel { columns: COLUMNS, rows }
         }

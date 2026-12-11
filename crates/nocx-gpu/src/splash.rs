@@ -55,7 +55,7 @@ static STARTED: OnceLock<Instant> = OnceLock::new();
 type Prompts = ([u32; 4], Vec<(u32, u32, u32)>);
 static PROMPTS: Mutex<Option<Prompts>> = Mutex::new(None);
 
-static LOGO_PNG: &[u8] = include_bytes!("../../../docs/assets/nocx-logo.png");
+static LOGO_PNG: &[u8] = include_bytes!("../../../docs/assets/dragon-logo.png");
 
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
