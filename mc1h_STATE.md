@@ -220,3 +220,12 @@ Prepare timer + 32-entry marker `~/.local/share/nocx/prepared.txt`, sixm toggle)
 - Baseline, release 89a09962...4853 (5ff6e88), 3 runs: median 34.0 (33.5-34.7), 1% lows 19.8
   (19.0-21.1), 0.1% lows 9.5, under-30 frames 14.3% (12.5-17.0%). The static scene gave 43/31.
 - `pkill -f "release/nocx.exe"` never matches: the process path uses backslashes. Use `pkill -f 'nocx\.exe run'`.
+
+## 2026-12-11 13:04-13:23: NOCX_COMPUTE_CPU_WAITS route A/B (release 24703743...758f, f1f9f31)
+- Hypothesis: compute-queue fence waits on the shared RADV graphics Vulkan queue hold back
+  graphics submissions ("sent and not begun, no wait put on the queue", 4.5 ms/frame).
+- Off x3: median 34.0, 1% lows 20.2, under-30 13.9%. On x3: 34.6, 19.8, 14.6%. Noise: **rejected**,
+  stays default off. No hang and no "still waiting" warnings with it on.
+- Open lead (card times on the route): "a list the queue had and not begun, after list start, before
+  a draw or dispatch" is 4.2 ms/frame over ~136 lists. That is the time from each list's start to its
+  first draw or dispatch, where the layer's preludes and barriers run.
