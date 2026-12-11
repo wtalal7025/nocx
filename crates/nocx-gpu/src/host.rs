@@ -14282,9 +14282,11 @@ impl Host {
                     }
                 }
             }
+            // The layer's first screen over the title's, until the title shows its own picture.
+            let splash = crate::splash::record(self, list, &back, &mut state, format, width, height);
             let capture = crate::capture::wanted(frame)
                 .then(|| {
-                    if drawn {
+                    if drawn || splash.is_some() {
                         to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
                         crate::capture::read_back(&self.device, list, &back)
                     } else {
@@ -14336,6 +14338,9 @@ impl Host {
             if let Some(panel) = overlay {
                 // Until the list that copies from it has run.
                 retire(panel);
+            }
+            if let Some(splash) = splash {
+                retire(splash);
             }
             if let Some(shot) = shot {
                 if flown != 0 {

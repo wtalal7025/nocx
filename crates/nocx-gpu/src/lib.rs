@@ -112,6 +112,7 @@ mod sampler;
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod screenshot;
+mod splash;
 pub mod sharpen;
 mod memory;
 mod shadow;
