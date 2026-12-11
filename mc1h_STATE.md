@@ -118,3 +118,84 @@ and 7600 cards after the world loaded." `NOCX_OWNED_SLAB` is not set in
    across matching draw bands only.
 3. Phase D: `--card-budget 8192`, then `--console series-s` (which pins 1920x1080).
 4. Release gate: keep v0.0.5 untagged until all four plan criteria are met.
+
+## v0.0.5 fast-ship (plan `~/.cursor/plans/v0.0.5_fast-ship_catch-up_609ccd3b.plan.md`)
+Commits on `wip/16-phases`: f7a4f2f (Jaxe 10.1 translator switches, hang fixes, RT
+barriers, residency), 4d490d5 (indirect split, nodof `NOCX_DOF=off`, over-budget
+reclaim), 568a10d (ReBAR shadow uploads, opt-in), 424303a (`NOCX_PRELOAD=exit|play`,
+`preload-progress.txt`, raised workers while held), 5ae8c2e (launcher glass restyle,
+Prepare timer + 32-entry marker `~/.local/share/nocx/prepared.txt`, sixm toggle).
+- Release exe in target/ predates 424303a (sha256 434a2797…7f93): rebuild after the A/B.
+- sixm p11.91 fetched to `~/.local/share/nocx/sixm/` (sha256 matched GitHub digests);
+  enabled copies go to `<nocx.exe dir>/mods/`. Not yet enabled on the real layer.
+- Launcher checks run: py_compile; Prepare success/fail paths driven with a fake run.sh;
+  rendered screenshots in `.temp/launcher-shot/`. Not run against the real game yet.
+- A/B chain `.temp/ab-ports.sh` → `.temp/ab-ports.log`, results `.temp/perf/ports-*`.
+- Waiting on A/B (they read linux.env): linux.env:36 NOCX_SHADER_REPLACE repoint,
+  linux.env:264 NOCX_RESOLUTION, sixm in-game F7 test, Prepare on the real game.
+
+### 2026-12-10 22:30 — ports, release
+- f9217a0 NOCX_TILES_AFTER_COPIES (MiniXS port, default on, "0" = off). Compiled; no game run yet.
+- a2516df NOCX_SHADER_OPT bits 262144 (median between constants) and 524288 (native fract, AMD only). Opt-in; no game run yet.
+  MiniXS RDNA_FLOAT MAX_MIN = our bit 2048; LEGACY not ported (needs `bounded` range analysis).
+- Release target/…/nocx.exe at a2516df: sha256 20c968aa1903facb3c5dd1f7aae5a294bef83986c0d25902174a05f66d8b9ea4
+  (434a2797… was the pre-port exe; ports-base A/B ran on it). Watch: CARGO_TARGET_DIR=target-dev leaks into release builds.
+- Game runs need the user's OK (A/B chain relaunches every ~5 min).
+
+### 2026-12-11 00:35 — ab-v2 results (exe 20c968aa, 3×90 s per set, heavy = 3000+ draws)
+- Heavy-scene medians: base 39.7, tiles-off 40.4, medfract 40.1, join 40.3, rebar 40.0, slab 40.8. Pooled 1% lows 28.2–29.0 for all, 0.1% lows 17–20, 1.2–1.8% frames >33 ms. Card busy 97%.
+- Base is not a clean reference: runs 1–2 were a lighter scene (~6,000 draws) with cpu preparing 7.2–7.4 ms (still warming), run 3 39.0 @ 8,163 draws.
+  Spread within one set is 1–2 fps (slab 39.8–41.9), so no switch is separable from noise. Defaults unchanged.
+- 1% lows are quantized by the 1 ms histogram bins (29.0 = the 34 ms bin, 28.2 = 35 ms).
+- Gate (1% low ≥ 30) not met. GPU-bound: next lever is GPU work (render scale, cross-queue overlap), not CPU switches.
+
+### 2026-12-11 01:10 — ab-scale results (exe 20c968aa, NOCX_CARD_CLOCK=1, 2×90 s per set)
+- ref-a 39.7 / render scale 0.5 39.5 / NOCX_ONE_QUEUE=1 38.4 / ref-b 36.1 (median fps, heavy windows). 1% lows 26.0–28.2.
+- Render scale does not move fps: the card's ~25 ms/frame is not pixel-bound (geometry, draw count, shader cost or fixed-size passes).
+- Queues: both queues busy at once only 4.2–5.6 ms/frame; the compute queue stands waiting 15–17 ms, graphics ~0.2 ms.
+  One queue costs ~1.3 fps, so async overlap is worth little: the graphics queue is the critical path.
+- ref-b fell 3.6 fps vs ref-a with the same settings: run-to-run drift is larger than any switch. Possible thermal (mem 74 °C at idle); temps not logged during runs.
+
+### 2026-12-11 01:35 — 15-min soak with sensors (.temp/temps-soak.csv, .temp/perf/soak-temps-20261211-011523)
+- Not thermal: edge ≤51 °C, junction ≤67 °C, memory ≤76 °C. Fan often 0 rpm.
+- The card is under-loaded while "97% busy": in busy samples, mean 176 W of a 330 W cap at a mean sclk of 2845 MHz,
+  and heavy windows early on ran at 2100–2400 MHz / ~100 W. fps follows draws (corr −0.80), not clock.
+  Reading: bubbles or serialization between the work, not shader ALU or pixels (fits render scale changing nothing).
+- amdgpu power profile is BOOTUP_DEFAULT with performance level auto. Next cheap test: 3D_FULL_SCREEN profile (needs root, user runs it).
+- Soak gate: 1% low 25.3, 5.0% of frames over 33 ms; scene median only 4,724 draws.
+
+### 2026-12-11 01:46 — 3D_FULL_SCREEN power profile (user ran sudo; reverts at reboot), .temp/perf/pp-3dfs-20261211-013638
+- 2×90 s: median 42.6, pooled 1% low 29.9, 0.1% low 16.0, 0.91% of frames over 33 ms, draws median 6,665 (lighter than ref-a 7,363).
+- Shared band against sc-ref-a: median 40.8 → 42.6, 1% low 26.7 → 29.9, slow frames 2.52% → 0.81%.
+- Clock dips below 2000 MHz in busy samples: 2.9% (5/171) vs 6.8% in the soak. Power still only ~122 W: the card stays under-loaded.
+- Only 2 runs against a 3.6 fps run-to-run drift: promising, not proven. Not shippable in nocx.exe (needs root); launcher candidate: gamemode
+  `[gpu] apply_gpu_optimisations=accept-responsibility`, `amd_performance_level=high` (check the gamemode docs first).
+
+### 2026-12-11 02:00–03:05 — where the card's time goes
+- dg-diag (diagnostics build, target-diag): per frame 700 title barrier calls, 853 globals kept, 1,658 texture barriers, 39 depth-twin copies.
+- NOCX_EXP_NO_GLOBAL=2 renders white (expected); 35.6 fps, so dropping shading barriers did not speed it up (white output confounds).
+- ct2 (NOCX_CARD_TIMES=1, release 20c968aa, 42.6 fps, ~5,350 draws): graphics queue runs 15.9 ms of work a frame; 7.8 ms idle
+  between lists, of which 3.2–3.4 ms stands at waits for the copy queue (~12/frame, ~0.27 ms each, copies sent ~5.6 ms ahead,
+  0.3 MB/frame). Compute queue work only 1.2 ms. COMPUTE_TYPE is DIRECT: graphics and compute likely share RADV's one gfx ring.
+- ab11ce5 NOCX_COPY_DIRECT=1 (copy queue + lists direct; default off). Release ab11ce5 sha256 516027001035f82e15237a744333b1646e85ae179155b9d11e05b03275abd06d.
+- perf_click max clicks 6 → 40 (cold caches used the six up at the picker). linux/run.sh NOCX_EXE_PATH override.
+- Running: .temp/ab-copydirect.sh (warmup3, then ref/on/ref/on, 2×90 s each, card times on).
+
+## 2026-12-11 overnight: fold-sends A/B did not measure anything
+- `.temp/ab-fold.sh` (release d8a7ab3, sha256 46518003...bdd): warmup4 reached heavy, then all 8
+  runs (fs-off/fs-on x2) stayed on the account picker at 11 draws/frame. The rerun
+  `.temp/ab-fold2.sh` (no warm-up, under `gnome-session-inhibit`, `PROTON_USE_XALIA=0`) was
+  stuck the same way and was stopped. NOCX_FOLD_SENDS has **no fps result yet**.
+- Cause (journal evidence): Xwayland sends XTEST through the GNOME remote-desktop portal. The EIS
+  session dropped at 02:11:56. Each new portal dialog is followed by `[xwayland ei] EI_EVENT_SYNC`
+  only once it is answered. The dialog opened at 04:01:11 never got that, so XTEST clicks were dropped.
+- Ruled out: screen lock/idle blanking (LockedHint=no, ScreenSaver inactive; GNOME idle-delay is
+  300 s, so chains now run under gnome-session-inhibit anyway), and window geometry (unchanged,
+  2503x1408+2588+32). Proton's Xalia helper window (7x33 at 3836,706) overlapped the click point,
+  but with Xalia disabled the runs still did not advance.
+- A uinput absolute pointer moves the X pointer 1:1 (checked at 3 points), but one uinput click
+  also did not leave the picker. Suspected: the unanswered shell dialog is modal and takes clicks.
+  Not confirmed, because an X capture cannot see shell overlays.
+- `tools/perf_click.py` now defaults to a uinput backend (`--backend auto|uinput|xtest`).
+- Next check: user answers or closes the pending GNOME dialog, then run `.temp/ab-fold2.sh` under
+  `gnome-session-inhibit --inhibit idle:suspend` with `PROTON_USE_XALIA=0`.

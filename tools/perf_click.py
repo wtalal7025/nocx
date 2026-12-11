@@ -22,7 +22,10 @@ Two ways to send the click (`--backend`):
   5120x1440 two-monitor layout). It needs write access to /dev/uinput and
   python-evdev.
 - `xtest`: the original path.
-`auto` (the default) picks uinput when /dev/uinput is writable.
+`auto` picks uinput when /dev/uinput is writable. The default is xtest
+(`NOCX_PERF_CLICK_BACKEND` overrides it): uinput clicks reached the X pointer
+at the right place, but 11 of them never got the picker to take one, while
+XTEST with the portal granted got past it in 8.
 
 Usage:
   python3 tools/perf_click.py --log LOG [--min-draws 3000]
@@ -220,7 +223,7 @@ def main() -> int:
     # The picker ignores clicks while a cold shader cache is still being
     # filled, which used six up before it took one.
     parser.add_argument("--max-clicks", type=int, default=40)
-    parser.add_argument("--backend", choices=("auto", "uinput", "xtest"), default="auto")
+    parser.add_argument("--backend", choices=("auto", "uinput", "xtest"), default=os.environ.get("NOCX_PERF_CLICK_BACKEND", "xtest"))
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
