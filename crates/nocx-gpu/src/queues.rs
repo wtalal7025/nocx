@@ -64,7 +64,7 @@
 //! Settles and the title's fence waits order the queues on the CPU: what
 //! they wait for has run.
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_DIRECT};
+use windows::Win32::Graphics::Direct3D12::{D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_COPY, D3D12_COMMAND_LIST_TYPE_DIRECT};
 
 /// The host queue of the title's graphics queue, of the layer's own sends,
 /// presents and synchronous submissions.
@@ -80,6 +80,27 @@ pub(crate) const COMPUTE: usize = 1;
 /// (targets, depth, pixel-shader reads) on them. The waits between the
 /// queues are fence waits, which a compute queue takes as they are.
 pub(crate) const COMPUTE_TYPE: D3D12_COMMAND_LIST_TYPE = D3D12_COMMAND_LIST_TYPE_DIRECT;
+
+/// The type of the copy queue (`crate::host` `copy_queue`) and of its lists.
+/// A copy queue is the card's transfer or compute ring under vkd3d-proton,
+/// another ring than the direct queues', and every submission of a host
+/// queue that waits for its copies stood about 0.3 ms at that wait on an
+/// RX 9070 XT (RADV, Mesa 26.3), twelve a frame, the copies long done
+/// (`NOCX_CARD_TIMES`). `NOCX_COPY_DIRECT=1`: a direct queue, which the
+/// direct queues' ring runs in the order sent, the same fence waits taken.
+pub(crate) fn copy_direct() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("NOCX_COPY_DIRECT").is_some_and(|v| v == "1");
+        tracing::info!(on, "copy queue: a direct queue (NOCX_COPY_DIRECT)");
+        on
+    })
+}
+
+/// [`copy_direct`]'s list type for the copy queue and its lists.
+pub(crate) fn copy_type() -> D3D12_COMMAND_LIST_TYPE {
+    if copy_direct() { D3D12_COMMAND_LIST_TYPE_DIRECT } else { D3D12_COMMAND_LIST_TYPE_COPY }
+}
 
 /// The title's queue kind (`D3D12_COMMAND_LIST_TYPE`: 2 compute) as the
 /// host queue its submissions run on.
