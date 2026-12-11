@@ -3,6 +3,58 @@
 All notable changes to nocx are recorded here. Numbers in this file were
 measured on real hardware unless the line says otherwise.
 
+## v0.0.5 — 2026-12-11
+
+A new first screen, no compile bar during play, and the CPU and GPU work
+since v0.0.4. All numbers below were measured on one RX 9070 XT (RDNA 4);
+RDNA 2 and 3 were not tested.
+
+### New
+
+- **The nocx first screen.** From the first frame until the game shows a
+  picture of its own, the screen is black with the nocx logo, in place of
+  the game's grey-blue account-picker screen. The game's "Account picker /
+  Player" prompts are moved from the bottom right to just under the logo.
+  `NOCX_SPLASH=0` brings back the game's own screen. Only on the SDR swap
+  chain; with HDR10 the game's screen shows as before.
+- **The pipeline bar is under the logo.** While nocx holds the game at its
+  first screen to load the pipelines of earlier runs, the progress bar
+  stands under the logo instead of across the top of the picture.
+- **No compile bar during play.** Pipelines the game first uses in play are
+  still compiled, in the background, but the bar no longer appears over the
+  game. `NOCX_PIPELINE_BAR=1` brings it back.
+
+### Performance
+
+- **Sends folded into graphics submissions** (`NOCX_FOLD_SENDS`, on; `0`
+  turns it off). Standing scene, 4 sets: median 41.9 → 43.0 fps, 1% lows
+  28.2 → 30.8 fps, frames under 30 fps 1.60% → 0.78%.
+- Geometry tiles are mapped behind the copies sent
+  (`NOCX_TILES_AFTER_COPIES`, on), the Jaxe 12.10.1 translator changes, a
+  larger indirect budget, and more pipeline workers while the game is held.
+  None of these separated from run-to-run noise (1–2 fps) on their own.
+- Opt-in, off by default: `NOCX_COPY_DIRECT`, `NOCX_COMPUTE_CPU_WAITS`,
+  `NOCX_REBAR_BUFOBJ`, `NOCX_REBAR_TAKEN`. None measured faster here.
+- On the moving Vice City route (70% save, settings as shipped): median
+  34.0 fps, 1% lows 19.8 fps. v0.0.4 was not measured on this route, so
+  there is no before/after for it.
+
+### Tools
+
+- `NOCX_INPUT_RECORD` records the pad, and input scripts take `w<seconds>`
+  times counted from the world loading, so a route replays the same way.
+  `tools/routes/vc70-95.script`, `perf_harness --world`, and
+  `NOCX_PERF_BEFORE_RUN` to restore a save before each run.
+- `perf_harness` reports 1% and 0.1% lows from per-window frame-time
+  histograms.
+
+### Credits
+
+The first screen follows PengVIn's (logo on black, the game's prompts moved
+under it); nocx's is its own code. Ports and ideas from Jaxe (12.10.1
+translator), MiniXS (tiles behind copies), VictoryArch VA-1.1.4 (pipeline
+preload) and freaky-larp 2.1.0 (ReBAR copies, opt-in).
+
 ## v0.0.4 — 2026-12-08
 
 The release that fixes what stopped the first tester. `nocx.exe` is rebuilt
