@@ -1182,6 +1182,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
                 both & (SYNC_ALL | SYNC_EXECUTE_INDIRECT | SYNC_COPY) != 0 || g.access[1] == ACCESS_COMMON
             });
         }
+        l2::sort(&mut read.kept);
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             #[cfg(feature = "diagnostics")]
             crate::passes::by(stats::SITE_TITLE);
@@ -1233,6 +1234,7 @@ pub(crate) fn title_transition(list: &HostList, resource: usize, subresource: u3
 pub(crate) fn sync_wait(list: &HostList) {
     #[cfg(feature = "diagnostics")]
     crate::passes::by(stats::SITE_SYNC);
+    l2::count(l2::FULL_WAITS);
     record(&list.list7, &[FULL], &[]);
     #[cfg(feature = "diagnostics")]
     recorded(list, stats::SITE_SYNC);
@@ -1519,6 +1521,132 @@ pub(crate) fn sync_seen(list: &HostList, cache: bool, flags: u32, control: u32, 
             if cache { "0x418 (caches)" } else { "0x420 (wait for earlier work)" }
         )
     });
+}
+
+/// The title's buffer entries by what they cost RADV's L2 cache, and
+/// `NOCX_L2_BUFFERS`.
+///
+/// vkd3d-proton gives a global barrier's UNORDERED_ACCESS before as a
+/// shader write and COMMON as any write (`vk_access_flags_from_d3d12_barrier`),
+/// and RADV writes back and invalidates the whole L2 for a shader write
+/// before a barrier that names no L2-coherent image (`radv_src_access_flush`,
+/// Mesa 26.3), which every global barrier is. The reads after need no such
+/// flush for buffers on GFX10 and later (`radv_dst_access_flush`,
+/// `can_skip_buffer_l2_flushes`): shaders' reads and writes all go through
+/// L2, as RADV already assumes for every image on GFX12.
+///
+/// With `NOCX_L2_BUFFERS=1` an entry whose before has UNORDERED_ACCESS and
+/// whose after is only shader reads through L2 (vertex buffer, constant
+/// buffer, shader resource, unordered access) has UNORDERED_ACCESS taken
+/// from its before (NO_ACCESS if nothing is left): its syncs still wait for
+/// the writing stages, and the after still invalidates the shader caches.
+/// Indirect arguments, index buffers, copies, any access and no access after
+/// keep it. Off by default: on an RX 9070 XT (Mesa 26.3.2) it took the write
+/// off ~345 of ~440 such entries a frame and the frame got no faster (vc70
+/// route, 2x2 runs each way), so L2 flushes are not what holds the card.
+pub(crate) mod l2 {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    use super::{
+        ACCESS_COMMON, ACCESS_NO_ACCESS, ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS, Global,
+    };
+
+    const ACCESS_VERTEX_BUFFER: u32 = 0x1;
+    const ACCESS_CONSTANT_BUFFER: u32 = 0x2;
+    const THROUGH_L2: u32 = ACCESS_VERTEX_BUFFER | ACCESS_CONSTANT_BUFFER | ACCESS_SHADER_RESOURCE | ACCESS_UNORDERED_ACCESS;
+
+    /// Entries whose shader write before was taken off.
+    pub(crate) const TAKEN: usize = 0;
+    /// Entries with a shader write before and an after that keeps it.
+    pub(crate) const KEPT: usize = 1;
+    /// Entries with any access before (COMMON).
+    pub(crate) const ANY: usize = 2;
+    /// The title's waits for earlier work (`sync_wait`): any to any.
+    pub(crate) const FULL_WAITS: usize = 3;
+
+    static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+    fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = std::env::var_os("NOCX_L2_BUFFERS").is_some_and(|v| v == "1");
+            tracing::info!(on, "perf: buffer barriers without L2 flushes for shader reads (NOCX_L2_BUFFERS)");
+            on
+        })
+    }
+
+    pub(crate) fn count(what: usize) {
+        COUNT[what].fetch_add(1, Relaxed);
+    }
+
+    /// Whether `after` is only shader reads through L2.
+    fn through_l2(after: u32) -> bool {
+        after != ACCESS_COMMON && after != ACCESS_NO_ACCESS && after & !THROUGH_L2 == 0
+    }
+
+    /// Takes UNORDERED_ACCESS off `g`'s before, NO_ACCESS if nothing is left.
+    fn take_write(g: &mut Global) {
+        let left = g.access[0] & !ACCESS_UNORDERED_ACCESS;
+        g.access[0] = if left == 0 { ACCESS_NO_ACCESS } else { left };
+    }
+
+    /// Counts the entries `kept` by what they cost L2, and takes the shader
+    /// write off those `NOCX_L2_BUFFERS` covers.
+    pub(crate) fn sort(kept: &mut [Global]) {
+        for g in kept {
+            let [before, after] = g.access;
+            if before == ACCESS_COMMON {
+                count(ANY);
+            } else if before != ACCESS_NO_ACCESS && before & ACCESS_UNORDERED_ACCESS != 0 {
+                if through_l2(after) && on() {
+                    take_write(g);
+                    count(TAKEN);
+                } else {
+                    count(KEPT);
+                }
+            }
+        }
+    }
+
+    /// The counts since the last call, and zeroes them.
+    pub(crate) fn take() -> [u64; 4] {
+        [0, 1, 2, 3].map(|i| COUNT[i].swap(0, Relaxed))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const SYNC_COMPUTE: u32 = 0x80;
+        const SYNC_PIXEL: u32 = 0x10;
+
+        fn entry(before: u32, after: u32) -> Global {
+            Global { sync: [SYNC_COMPUTE, SYNC_PIXEL], access: [before, after] }
+        }
+
+        #[test]
+        fn shader_reads_after_need_no_l2_flush() {
+            assert!(through_l2(ACCESS_SHADER_RESOURCE | ACCESS_CONSTANT_BUFFER));
+            assert!(through_l2(ACCESS_UNORDERED_ACCESS));
+            assert!(!through_l2(ACCESS_COMMON));
+            assert!(!through_l2(ACCESS_NO_ACCESS));
+            assert!(!through_l2(super::super::ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE));
+            assert!(!through_l2(super::super::ACCESS_COPY_SOURCE));
+            assert!(!through_l2(0x4));
+        }
+
+        #[test]
+        fn the_write_is_taken_and_the_syncs_stay() {
+            let mut g = entry(ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE);
+            take_write(&mut g);
+            assert_eq!(g.access, [ACCESS_NO_ACCESS, ACCESS_SHADER_RESOURCE]);
+            assert_eq!(g.sync, [SYNC_COMPUTE, SYNC_PIXEL]);
+            let mut h = entry(ACCESS_UNORDERED_ACCESS | super::super::ACCESS_COPY_DEST, ACCESS_SHADER_RESOURCE);
+            take_write(&mut h);
+            assert_eq!(h.access[0], super::super::ACCESS_COPY_DEST);
+        }
+    }
 }
 
 /// The three numbers a shipped build reports for the title's barriers, per

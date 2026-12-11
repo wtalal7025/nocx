@@ -13817,6 +13817,12 @@ impl Meter {
                     to_ms(dd[9]),
                     to_ms(dd[10]),
                 );
+                let l2 = crate::barriers::l2::take().map(|n| n as f64 / prof_frames);
+                tracing::info!(
+                    "cpu profile5 buffer barriers /frame (NOCX_L2_BUFFERS): shader write before taken off {:.1}, kept \
+                     {:.1} (after not only shader reads); any access before {:.1}; title waits for earlier work {:.1}",
+                    l2[0], l2[1], l2[2], l2[3],
+                );
                 // The title's barriers, counted in every build (see
                 // `barriers::live`): the baseline for the global-barrier
                 // deduplication, which a shipped build has to be able to
