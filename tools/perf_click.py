@@ -9,15 +9,26 @@ draws/frame), moves the pointer to the middle of the game's own X window and
 clicks. It stops as soon as the log shows a heavy scene, so no click is sent
 into gameplay.
 
-The click goes through XTEST, which needs no window manager cooperation
-beyond the window being on the root. The window is found by name (`nocx`),
-not by a fixed position: it was seen at x=2588 on a 5120x1440 root and at
-x=-396 before that.
+The window is found by name (`nocx`), not by a fixed position: it was seen
+at x=2588 on a 5120x1440 root and at x=-396 before that.
+
+Two ways to send the click (`--backend`):
+- `uinput`: a virtual absolute pointer through the kernel. On GNOME Wayland,
+  Xwayland passes XTEST input through the remote-desktop portal, and each
+  time that session drops GNOME asks again with a dialog. Until someone
+  answers it, XTEST clicks are silently dropped: four sets sat on the picker
+  overnight that way. A uinput device does not go through the portal. Its
+  axes span the X root, which mutter maps 1:1 onto the stage (checked on a
+  5120x1440 two-monitor layout). It needs write access to /dev/uinput and
+  python-evdev.
+- `xtest`: the original path.
+`auto` (the default) picks uinput when /dev/uinput is writable.
 
 Usage:
   python3 tools/perf_click.py --log LOG [--min-draws 3000]
                              [--picker-draws 200] [--interval 5]
                              [--timeout 180] [--max-clicks 40]
+                             [--backend auto|uinput|xtest]
 
 Exit codes: 0 a heavy scene was seen; 1 the timeout passed without one; 2 the
 log or the window was not there.
@@ -27,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import os
 import re
 import sys
 import time
@@ -142,6 +154,62 @@ def click_window_center(d: display.Display, window, geometry) -> tuple[int, int]
     return x, y
 
 
+class UinputPointer:
+    """A virtual absolute pointer whose axes span the X root."""
+
+    def __init__(self, width: int, height: int):
+        from evdev import AbsInfo, UInput, ecodes
+
+        self.e = ecodes
+        self.device = UInput(
+            {
+                ecodes.EV_KEY: [ecodes.BTN_LEFT, ecodes.BTN_RIGHT],
+                ecodes.EV_ABS: [
+                    (ecodes.ABS_X, AbsInfo(0, 0, width - 1, 0, 0, 0)),
+                    (ecodes.ABS_Y, AbsInfo(0, 0, height - 1, 0, 0, 0)),
+                ],
+            },
+            name="nocx-perf-click",
+        )
+        # The compositor has to pick the new device up before its events count.
+        time.sleep(2.0)
+
+    def move(self, x: int, y: int) -> None:
+        self.device.write(self.e.EV_ABS, self.e.ABS_X, x)
+        self.device.write(self.e.EV_ABS, self.e.ABS_Y, y)
+        self.device.syn()
+
+    def button(self, down: bool) -> None:
+        self.device.write(self.e.EV_KEY, self.e.BTN_LEFT, 1 if down else 0)
+        self.device.syn()
+
+    def close(self) -> None:
+        self.button(False)
+        self.device.close()
+
+
+def click_window_center_uinput(
+    d: display.Display, pointer: UinputPointer, geometry
+) -> tuple[int, int]:
+    """The same click as `click_window_center`, through the uinput pointer."""
+    x = max(0, geometry.x) + geometry.width // 2
+    y = max(0, geometry.y) + geometry.height // 2
+    pointer.move(x, y)
+    time.sleep(0.15)
+    now = d.screen(0).root.query_pointer()
+    if (now.root_x, now.root_y) != (x, y):
+        print(
+            f"perf_click: the uinput pointer went to ({now.root_x},{now.root_y}), "
+            f"not ({x},{y}); click skipped",
+            flush=True,
+        )
+        return x, y
+    pointer.button(True)
+    time.sleep(0.08)
+    pointer.button(False)
+    return x, y
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--log", required=True)
@@ -152,6 +220,7 @@ def main() -> int:
     # The picker ignores clicks while a cold shader cache is still being
     # filled, which used six up before it took one.
     parser.add_argument("--max-clicks", type=int, default=40)
+    parser.add_argument("--backend", choices=("auto", "uinput", "xtest"), default="auto")
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
@@ -160,8 +229,6 @@ def main() -> int:
     # second: a frame written in the same second this process started would
     # otherwise be read as older than the start and ignored.
     started = float(int(time.time()))
-    clicks = 0
-    seen_window = False
 
     try:
         d = display.Display(":0")
@@ -169,6 +236,32 @@ def main() -> int:
         print(f"perf_click: no display :0 ({error})", file=sys.stderr)
         return 2
 
+    pointer = None
+    backend = args.backend
+    if backend == "auto":
+        backend = "uinput" if os.access("/dev/uinput", os.W_OK) else "xtest"
+    if backend == "uinput":
+        screen = d.screen(0)
+        try:
+            pointer = UinputPointer(screen.width_in_pixels, screen.height_in_pixels)
+        except Exception as error:
+            if args.backend == "uinput":
+                print(f"perf_click: no uinput pointer ({error})", file=sys.stderr)
+                return 2
+            print(f"perf_click: no uinput pointer ({error}); using XTEST", flush=True)
+            backend = "xtest"
+    print(f"perf_click: clicking through {backend}", flush=True)
+
+    try:
+        return run(args, d, pointer, deadline, started)
+    finally:
+        if pointer is not None:
+            pointer.close()
+
+
+def run(args, d: display.Display, pointer, deadline: float, started: float) -> int:
+    clicks = 0
+    seen_window = False
     while time.monotonic() < deadline:
         draws = last_draws(args.log, started)
         if draws is not None and draws >= args.min_draws:
@@ -187,7 +280,10 @@ def main() -> int:
         # picker still being up, which is what it is when the title has just
         # opened its window.
         if (draws is None or draws <= args.picker_draws) and clicks < args.max_clicks:
-            x, y = click_window_center(d, window, geometry)
+            if pointer is not None:
+                x, y = click_window_center_uinput(d, pointer, geometry)
+            else:
+                x, y = click_window_center(d, window, geometry)
             clicks += 1
             shown = "no frame line yet" if draws is None else f"{draws} draws/frame"
             print(
