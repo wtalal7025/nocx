@@ -6,7 +6,7 @@
 //! in the timing run every submission is waited for, so CPU and GPU never
 //! overlap there.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -198,6 +198,12 @@ static COPIES_UNSIGNALLED: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// and of them those for which the copy queue had not reached them (a wait
 /// was put on the queue).
 static COPY_WAITS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Since the last frame line: extra `ExecuteCommandLists` calls a submission
+/// would make for lists that end at a waited write, and the submissions that
+/// had at least one ([`Host::submit_groups`]).
+static GROUP_ENDS: AtomicU64 = AtomicU64::new(0);
+static GROUP_SUBS: AtomicU64 = AtomicU64::new(0);
 
 /// Since the last frame line: per [`CopyClass`], the copies the copy queue
 /// was sent and their bytes; then its lists (each an `ExecuteCommandLists`
@@ -592,6 +598,24 @@ fn copy_runs_into(copies: &[(usize, u64, u64)], same_dest: bool, scratch: &mut C
             scratch.coords_pair.len(),
         );
     }
+}
+
+/// The report's line of the extra submits lists that end at a waited write
+/// ask for ([`GROUP_ENDS`]), per frame. With the card's time on.
+fn groups_line(frames: f64) {
+    if !crate::cardzones::times() {
+        return;
+    }
+    let (ends, subs) = (GROUP_ENDS.swap(0, Ordering::Relaxed), GROUP_SUBS.swap(0, Ordering::Relaxed));
+    if ends == 0 && subs == 0 {
+        return;
+    }
+    tracing::info!(
+        "submit groups per frame (NOCX_SUBMIT_GROUPS, {}): {:.1} extra ExecuteCommandLists from lists that end at a waited write, over {:.1} submissions",
+        if Host::submit_groups() { "sent" } else { "counted, not sent" },
+        ends as f64 / frames,
+        subs as f64 / frames,
+    );
 }
 
 /// The report's line of the copy queue, per frame: copies and
@@ -9522,6 +9546,25 @@ impl Host {
         crate::cardzones::behind(crate::queues::COMPUTE, crate::cardzones::WAIT_FETCH);
     }
 
+    /// `NOCX_SUBMIT_GROUPS`, read once. `1` (unset): a submission's lists that
+    /// end at a bottom-of-pipe write a queue may wait for each go out as
+    /// their own `ExecuteCommandLists`, with a fence signal behind the
+    /// write. `0`: the submission is one call and one signal, behind its
+    /// last list, so a wait for the write also waits for the lists recorded
+    /// after it. Each extra call is its own vkd3d submit, and the card sits
+    /// about a quarter of a millisecond between submits.
+    fn submit_groups() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = std::env::var("NOCX_SUBMIT_GROUPS").map_or(true, |v| v.trim() != "0");
+            tracing::info!(
+                on,
+                "perf: lists that end at a waited write go out as their own call (NOCX_SUBMIT_GROUPS)"
+            );
+            on
+        })
+    }
+
     /// A queue's submission with [`late`]: the host lists `lists`, taken
     /// from the title's, go to the card in `order` on host queue `queue`
     /// (`crate::queues`), behind the flights whose fence values `after`
@@ -10166,6 +10209,15 @@ impl Host {
                 // A group that would end with the submission's last list
                 // is the submission itself.
                 ends.retain(|&end| end < lists.len());
+                if !ends.is_empty() {
+                    GROUP_ENDS.fetch_add(ends.len() as u64, Ordering::Relaxed);
+                    GROUP_SUBS.fetch_add(1, Ordering::Relaxed);
+                }
+                // `NOCX_SUBMIT_GROUPS=0`: one call and one signal for the
+                // submission. The writes then count from that signal.
+                if !Self::submit_groups() {
+                    ends.clear();
+                }
                 // Behind every copy the copy queue was sent so far, whichever
                 // thread queued it: the lists may read what any of them
                 // copies.
@@ -13543,6 +13595,7 @@ impl Meter {
         crate::hostmem::second();
         crate::heapfeed::line(frames);
         copy_line(frames);
+        groups_line(frames);
         presents_ahead_line();
         crate::shadow::back_line(frames);
         {
