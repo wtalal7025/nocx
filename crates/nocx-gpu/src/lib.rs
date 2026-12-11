@@ -21,6 +21,7 @@ pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
+mod computefeed;
 mod foldsends;
 mod askwhy;
 mod texheap;

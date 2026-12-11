@@ -1966,6 +1966,9 @@ fn create() -> windows::core::Result<Host> {
             Type: crate::queues::COMPUTE_TYPE,
             ..Default::default()
         })?;
+        if crate::computefeed::on() {
+            crate::computefeed::start(&compute);
+        }
         let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let compute_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let copy_queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
@@ -7213,9 +7216,7 @@ impl Host {
         if unsafe { self.copy_fence.GetCompletedValue() } >= value {
             return;
         }
-        // SAFETY: our queue and the copy queue's fence, at a value whose
-        // signal is on the copy queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
+        if let Err(e) = self.queue_wait(queue, &self.copy_fence, value) {
             fail(format_args!("a host queue could not be told to wait for the copy queue ({e})"));
         }
         COPY_WAITS[1].fetch_add(1, Ordering::Relaxed);
@@ -7768,8 +7769,7 @@ impl Host {
         let _host = crate::submitzones::within(crate::submitzones::Kind::Host);
         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
         state.sent[queue] += 1;
-        // SAFETY: our queue and the clock's fence.
-        let _ = unsafe { self.queues[queue].Signal(&clock.fences[queue], state.sent[queue]) };
+        let _ = self.queue_signal(queue, &clock.fences[queue], state.sent[queue]);
         if state.idle[queue].take().is_some() {
             if let Some((since, worked_then)) = state.none.take() {
                 CARD_CLOCK_US[0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -9098,9 +9098,7 @@ impl Host {
         if value <= waited[queue] || unsafe { self.fences[crate::queues::other(queue)].GetCompletedValue() } >= value {
             return false;
         }
-        // SAFETY: our queue and the other queue's fence, at a value whose
-        // signal is on that queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.fences[crate::queues::other(queue)], value) } {
+        if let Err(e) = self.queue_wait(queue, &self.fences[crate::queues::other(queue)], value) {
             fail(format_args!("a host queue could not be told to wait for the other ({e})"));
         }
         waited[queue] = value;
@@ -9131,13 +9129,46 @@ impl Host {
         }
     }
 
+    /// Host queue `queue` waits for `fence` to reach `value`: on the queue,
+    /// or for the compute queue with `NOCX_COMPUTE_CPU_WAITS`, on the CPU
+    /// by its feed thread (`crate::computefeed`), ahead of whatever is sent
+    /// to that queue after it.
+    fn queue_wait(&self, queue: usize, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
+        if queue == crate::queues::COMPUTE && crate::computefeed::on() {
+            crate::computefeed::wait(fence, value);
+            return Ok(());
+        }
+        // SAFETY: our queue and a fence whose signal at `value` is sent.
+        unsafe { self.queues[queue].Wait(fence, value) }
+    }
+
+    /// Closed `lists` to host queue `queue` (see [`Host::queue_wait`]).
+    fn queue_lists(&self, queue: usize, lists: &[Option<ID3D12CommandList>]) {
+        if queue == crate::queues::COMPUTE && crate::computefeed::on() {
+            crate::computefeed::lists(lists);
+            return;
+        }
+        // SAFETY: closed lists and our queue.
+        unsafe { self.queues[queue].ExecuteCommandLists(lists) };
+    }
+
+    /// `fence` signalled at `value` on host queue `queue` behind what was
+    /// sent to it (see [`Host::queue_wait`]).
+    fn queue_signal(&self, queue: usize, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
+        if queue == crate::queues::COMPUTE && crate::computefeed::on() {
+            crate::computefeed::signal(fence, value);
+            return Ok(());
+        }
+        // SAFETY: our queue and a fence of ours.
+        unsafe { self.queues[queue].Signal(fence, value) }
+    }
+
     /// Signals host queue `queue`'s fence behind what was sent to it: the
     /// value (`submitted` is the submission lock's).
     fn signal(&self, submitted: &mut [u64; 2], queue: usize) -> windows::core::Result<u64> {
         submitted[queue] += 1;
         let value = submitted[queue];
-        // SAFETY: our queue and its fence.
-        unsafe { self.queues[queue].Signal(&self.fences[queue], value) }?;
+        self.queue_signal(queue, &self.fences[queue], value)?;
         self.signalled[queue].store(value, Ordering::Release);
         Ok(value)
     }
@@ -9159,8 +9190,7 @@ impl Host {
         // the signal is sent.)
         if !lists.is_empty() {
             crate::cardzones::sending(self, queue);
-            // SAFETY: closed lists and our queue.
-            unsafe { self.queues[queue].ExecuteCommandLists(lists) };
+            self.queue_lists(queue, lists);
         }
         #[cfg(feature = "diagnostics")]
         {
@@ -9194,8 +9224,7 @@ impl Host {
         let mut start = 0;
         for &end in ends {
             crate::cardzones::sending(self, queue);
-            // SAFETY: closed lists and our queue.
-            unsafe { self.queues[queue].ExecuteCommandLists(&lists[start..end]) };
+            self.queue_lists(queue, &lists[start..end]);
             marks.push(self.signal(submitted, queue)?);
             crate::queues::marked(queue);
             start = end;
@@ -9486,9 +9515,7 @@ impl Host {
         if unsafe { fence.GetCompletedValue() } >= value {
             return;
         }
-        // SAFETY: our queue and the relay's fence, at a value whose signal
-        // is on the graphics queue.
-        if let Err(e) = unsafe { self.queues[crate::queues::COMPUTE].Wait(&fence, value) } {
+        if let Err(e) = self.queue_wait(crate::queues::COMPUTE, &fence, value) {
             fail(format_args!("the compute queue could not be told to wait for the relay's fetch ({e})"));
         }
         crate::queues::waited(crate::queues::COMPUTE, crate::queues::WHY_FETCH);
