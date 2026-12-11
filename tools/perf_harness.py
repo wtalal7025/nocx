@@ -28,11 +28,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import calendar
 import json
 import os
 import re
 import statistics
 import sys
+import time
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # `frame time histogram (1 ms bins, ms:frames): 25:12 26:40 ...`, one per
@@ -153,9 +155,13 @@ def parse(path: str) -> list[dict]:
         return samples
     samples: list[dict] = []
     current: dict = {}
+    world = None
     with open(path, "r", errors="replace") as handle:
         for raw in handle:
             line = ANSI.sub("", raw)
+            if " world loaded: " in line:
+                world = stamp_of(line)
+                continue
             if " frame time histogram " in line:
                 match = HISTOGRAM.search(line)
                 if match:
@@ -177,6 +183,9 @@ def parse(path: str) -> list[dict]:
                 for key in ("fps", "ms", "cpu", "gpu", "back_ms", "back_mb"):
                     current[key] = float(match.group(key))
                 current["draws"] = int(match.group("draws"))
+                at = stamp_of(line)
+                if world is not None and at is not None:
+                    current["world_s"] = at - world
                 # A window is complete once its fps line is seen: the
                 # intervals line precedes it, the profile lines follow.
                 samples.append(current)
@@ -200,9 +209,32 @@ def parse(path: str) -> list[dict]:
     return samples
 
 
+STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?")
+
+
+def stamp_of(line: str) -> float | None:
+    """A log line's time in seconds since the epoch, or None."""
+    match = STAMP.match(line)
+    if not match:
+        return None
+    whole = calendar.timegm(time.strptime(match.group(1), "%Y-%m-%dT%H:%M:%S"))
+    return whole + float(match.group(2) or 0.0)
+
+
 def heavy(samples: list[dict], min_draws: int) -> list[dict]:
     """The samples in a scene heavy enough to be worth comparing."""
     return [s for s in samples if s.get("draws", 0) >= min_draws]
+
+
+def in_world(samples: list[dict], window: str | None) -> list[dict]:
+    """With `--world START:END`, only windows that ended that many seconds
+    after the run's world loaded: the part of a scripted route that replays
+    the same way (a run without the world line keeps none)."""
+    if not window:
+        return samples
+    start, _, end = window.partition(":")
+    low, high = float(start), float(end)
+    return [s for s in samples if "world_s" in s and low <= s["world_s"] <= high]
 
 
 def percentile(values: list[float], share: float) -> float | None:
@@ -399,16 +431,19 @@ def main() -> int:
     p_sum.add_argument("--min-draws", type=int, default=3000,
                        help="windows below this draw count are not 'heavy' (default 3000)")
     p_sum.add_argument("--json", help="write the summary as JSON here")
+    world_help = "only windows START..END s after the world loaded (a scripted route)"
+    p_sum.add_argument("--world", metavar="START:END", help=world_help)
 
     p_cmp = sub.add_parser("compare", help="compare two play.log files over their shared draw band")
     p_cmp.add_argument("a")
     p_cmp.add_argument("b")
     p_cmp.add_argument("--min-draws", type=int, default=3000)
+    p_cmp.add_argument("--world", metavar="START:END", help=world_help)
 
     args = parser.parse_args()
 
     if args.command == "summarize":
-        samples = heavy(parse(args.log), args.min_draws)
+        samples = heavy(in_world(parse(args.log), args.world), args.min_draws)
         summary = summarize(samples)
         print_summary(args.log, summary)
         if args.json:
@@ -417,8 +452,8 @@ def main() -> int:
             print(f"  wrote {args.json}")
         return 0
 
-    a = heavy(parse(args.a), args.min_draws)
-    b = heavy(parse(args.b), args.min_draws)
+    a = heavy(in_world(parse(args.a), args.world), args.min_draws)
+    b = heavy(in_world(parse(args.b), args.world), args.min_draws)
     print_summary(args.a, summarize(a))
     print()
     print_summary(args.b, summarize(b))

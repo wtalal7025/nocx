@@ -1,0 +1,1148 @@
+# NOCX_INPUT_RECORD: host pad slot 0, seconds since the world loaded
+# Recorded 2026-12-11 on the 70% save (7952987A, SARC0015), replays the same way for ~95 s.
+# Needs NOCX_DATA_DIR at a copy of that save; measure with perf_harness --world 5:95.
+w11.31 stick r 0.2 -0.1
+w11.37 stick r 1 -0.1
+w11.42 stick r 0.95 -0.25
+w11.47 stick r 0.95 -0.3
+w11.52 stick r 0.9 -0.4
+w11.58 stick r 0.95 -0.4
+w11.85 stick r 0.95 -0.35
+w11.90 stick r 1 -0.2
+w11.95 stick r 1 -0.1
+w12.00 stick r 1 0
+w12.05 stick r 0 0
+w12.11 stick l 0.1 0
+w12.17 stick l 0.4 0.3
+w12.20 stick r 0.15 0
+w12.23 stick l 0.6 0.55
+w12.26 stick r 1 0
+w12.28 stick l 0.65 0.75
+w12.33 stick l 0.6 0.8
+w12.38 stick l 0.55 0.85
+w12.43 stick l 0.5 0.85
+w12.48 stick l 0.45 0.9
+w12.60 stick l 0.4 0.9
+w12.65 stick l 0.35 0.95
+w12.72 stick r 1 -0.1
+w12.74 stick l 0.3 0.95
+w12.78 stick r 0.8 -0.25
+w12.83 stick r 0.25 -0.15
+w12.88 stick r 0 0
+w13.06 stick l 0.35 0.95
+w13.24 stick l 0.4 0.95
+w13.32 stick l 0.35 0.95
+w13.32 stick r -0.1 0
+w13.37 stick l 0.3 0.95
+w13.37 stick r -0.55 0
+w13.42 stick r -1 0
+w13.48 stick r -1 0.1
+w13.62 stick l 0.25 0.95
+w13.67 stick l 0.1 1
+w13.68 stick r -0.95 0.1
+w13.72 stick l 0 1
+w13.74 stick r 0 0
+w13.77 stick l -0.15 1
+w13.82 stick l -0.25 0.95
+w13.84 trigger r 0.2
+w13.85 trigger r 0.35
+w13.86 trigger r 0.6
+w13.86 trigger r 0.85
+w13.87 trigger r 1
+w13.97 stick l -0.2 1
+w14.03 stick l 0 1
+w14.16 stick l 0.1 1
+w14.28 stick l 0.15 1
+w14.53 stick l 0.1 1
+w14.59 stick l 0.15 1
+w14.61 stick r -0.1 0
+w14.64 stick l 0.1 1
+w14.66 stick r -1 0
+w14.72 stick l 0 1
+w14.77 stick l -0.1 1
+w14.78 stick r -1 0.1
+w14.85 stick l 0 1
+w14.86 stick r -1 0
+w14.91 stick l 0.1 1
+w14.96 stick l 0.4 0.9
+w15.01 stick l 0.6 0.8
+w15.07 stick l 0.7 0.75
+w15.13 stick l 0.75 0.65
+w15.18 stick l 0.85 0.55
+w15.30 stick l 0.85 0.5
+w15.35 stick l 0.9 0.45
+w15.41 stick l 0.95 0.4
+w15.45 stick r -0.95 0
+w15.46 stick l 0.75 0.1
+w15.46 trigger r 0.95
+w15.47 trigger r 0.85
+w15.48 trigger r 0.75
+w15.49 trigger r 0.6
+w15.50 stick r 0 0
+w15.50 trigger r 0.55
+w15.50 trigger r 0.4
+w15.51 stick l 0.7 0
+w15.51 trigger r 0.35
+w15.52 trigger r 0.25
+w15.53 trigger r 0.2
+w15.54 trigger r 0.15
+w15.55 trigger r 0.1
+w15.56 trigger r 0
+w15.56 stick l 1 -0.1
+w15.62 stick l 1 0
+w15.67 stick l 1 0.1
+w15.72 stick l 1 0.15
+w15.74 down LEFT_STICK
+w16.45 stick r 0.1 0
+w16.50 stick r 0.4 -0.1
+w16.56 stick r 0.45 -0.2
+w16.61 stick l 1 0.2
+w16.61 stick r 1 -0.15
+w16.67 stick l 0.95 0.3
+w16.67 stick r 1 -0.2
+w16.70 up LEFT_STICK
+w16.72 stick l 0.9 0.45
+w16.75 stick r 1 -0.15
+w16.78 stick l 0.7 0.65
+w16.83 stick l 0.25 0.75
+w16.88 stick l 0.35 0.95
+w16.91 stick r 1 -0.2
+w16.93 stick l 0.25 1
+w16.94 down LEFT_STICK
+w16.98 stick l 0.1 1
+w17.04 stick l 0.15 1
+w17.04 stick r 1 -0.25
+w17.09 stick l 0.2 1
+w17.09 stick r 0.95 -0.3
+w17.27 stick r 0.95 -0.25
+w17.29 stick l 0.25 1
+w17.32 stick r 1 -0.2
+w17.34 stick l 0.3 0.95
+w17.38 stick r 0.95 -0.3
+w17.41 stick l 0.35 0.95
+w17.43 stick r 0 0
+w17.45 up LEFT_STICK
+w17.47 stick l 0.45 0.9
+w17.52 stick l 0.6 0.8
+w17.58 stick l 0.65 0.8
+w17.62 stick r 0.1 0.1
+w17.63 stick l 0.55 0.75
+w17.67 stick r 0.5 0.85
+w17.72 stick r 0.45 0.9
+w17.73 stick l 0.55 0.8
+w17.77 stick r 0.4 0.9
+w17.78 stick l 0.55 0.85
+w17.83 stick r 0.25 0.6
+w17.84 stick l 0.45 0.9
+w17.88 down LEFT_STICK
+w17.88 stick r 0 0
+w17.90 stick l 0.3 0.95
+w17.95 stick l 0.2 1
+w18.00 stick l 0.1 1
+w18.11 stick l 0 1
+w18.19 stick r 0 0.1
+w18.24 stick r 0.2 0.55
+w18.26 stick l 0.1 1
+w18.29 stick r 0.2 0.6
+w18.32 stick l 0.2 1
+w18.34 stick r 0.1 0.6
+w18.38 stick l 0.65 0.75
+w18.40 stick r 0 0.4
+w18.43 stick l 0.7 0.7
+w18.45 stick r 0 0
+w18.48 stick l 0.45 0.9
+w18.52 trigger l 0.15
+w18.53 trigger l 0.3
+w18.54 trigger l 0.45
+w18.55 trigger l 0.7
+w18.56 trigger l 1
+w18.58 trigger r 0.2
+w18.59 trigger r 0.45
+w18.60 trigger r 0.75
+w18.61 trigger r 0.95
+w18.62 trigger r 1
+w18.74 trigger r 0.95
+w18.75 trigger r 0.85
+w18.76 trigger r 0.75
+w18.77 trigger r 0.6
+w18.78 stick l 0.4 0.9
+w18.78 trigger r 0.5
+w18.78 trigger r 0.35
+w18.79 trigger r 0.2
+w18.80 trigger r 0
+w18.83 stick l 0.4 0.95
+w18.88 stick l 0.35 0.95
+w18.97 stick l 0.3 0.95
+w19.03 stick l 0.25 0.95
+w19.08 stick l 0.25 1
+w19.09 up LEFT_STICK
+w19.24 stick l 0.2 1
+w19.45 stick l 0.15 1
+w19.56 stick l 0.2 1
+w19.62 stick l 0.15 1
+w19.62 trigger l 0.95
+w19.63 trigger l 0.7
+w19.64 trigger l 0.55
+w19.65 trigger l 0.4
+w19.66 trigger l 0.25
+w19.67 trigger l 0
+w19.67 stick l 0 1
+w19.76 stick l -0.1 1
+w19.81 stick l -0.15 1
+w19.87 stick l -0.25 1
+w19.92 stick l -0.25 0.95
+w19.97 stick l -0.2 1
+w20.17 stick l -0.2 0.95
+w20.23 stick l -0.1 0.75
+w20.28 stick l 0 0.6
+w20.34 stick l 0 0.55
+w20.37 down LEFT_SHOULDER
+w20.39 stick l 0 0.6
+w20.44 stick l 0 1
+w20.49 stick l 0.1 1
+w20.54 stick l 0.15 1
+w20.59 stick l 0.2 1
+w20.60 up LEFT_SHOULDER
+w20.65 stick l 0.2 0.95
+w20.70 stick l 0.3 0.9
+w21.06 stick l 0.3 0.95
+w21.11 stick l 0.3 0.9
+w21.17 stick l 0.3 0.95
+w21.24 stick l 0.35 0.95
+w21.29 stick l 0.4 0.95
+w21.34 stick l 0.45 0.9
+w21.39 stick l 0.5 0.85
+w21.52 down RIGHT_SHOULDER
+w21.64 stick l 0.5 0.9
+w21.66 up RIGHT_SHOULDER
+w21.70 stick l 0.3 0.95
+w21.75 stick l 0 1
+w21.80 stick l -0.15 1
+w21.86 stick l -0.2 1
+w22.07 stick l -0.15 1
+w22.14 stick l -0.1 1
+w22.19 stick l 0 1
+w22.25 stick l 0.15 1
+w22.30 stick l 0.2 1
+w22.35 stick l 0.3 0.95
+w22.41 stick l 0.4 0.9
+w22.50 stick l 0.4 0.95
+w22.56 stick l 0.35 0.95
+w22.57 down X
+w22.69 up X
+w22.74 stick l 0.3 0.95
+w22.80 stick l 0.15 1
+w22.85 stick l -0.1 1
+w22.90 stick l -0.15 1
+w22.95 stick l -0.2 1
+w23.01 stick l -0.35 0.95
+w23.08 stick l -0.4 0.95
+w23.13 stick l -0.4 0.9
+w23.27 stick l -0.4 0.95
+w23.33 stick l -0.3 0.95
+w23.38 stick l -0.1 1
+w23.43 stick l 0 1
+w23.48 stick l 0.15 1
+w23.52 down B
+w23.55 stick l 0.2 1
+w23.63 stick l 0.25 1
+w23.68 stick l 0.25 0.95
+w23.73 stick l 0.3 0.95
+w24.02 stick l 0.25 0.95
+w24.27 stick l 0.25 1
+w24.32 stick l 0.1 1
+w24.38 stick l 0 1
+w24.64 up B
+w24.70 stick l 0.1 1
+w24.75 down LEFT_STICK
+w24.75 stick l 0.15 1
+w24.80 stick l 0.1 1
+w24.93 stick l 0 1
+w25.36 stick r 0.3 0
+w25.41 stick r 1 0.25
+w25.43 stick l 0.1 1
+w25.49 up LEFT_STICK
+w25.49 stick l 0 1
+w25.49 stick r 0.95 0.25
+w25.54 stick r 0.8 0.6
+w25.59 stick r 0.35 0.5
+w25.64 stick r 0 0
+w25.69 stick l 0.1 1
+w25.73 down LEFT_STICK
+w25.74 stick l -0.1 1
+w25.79 stick l -0.15 1
+w25.85 stick l -0.1 1
+w25.95 stick l 0 1
+w26.00 stick l -0.1 1
+w26.03 up LEFT_STICK
+w26.06 down RIGHT_STICK
+w26.06 stick l 0 1
+w26.11 stick l -0.1 1
+w26.16 stick l -0.15 1
+w26.21 stick l -0.1 1
+w26.22 stick r -0.1 0
+w26.27 stick r -0.1 0.3
+w26.32 stick l 0 1
+w26.33 stick r -0.2 0.35
+w26.38 stick r -0.15 0.6
+w26.43 stick r -0.2 0.55
+w26.48 stick r -0.25 0.55
+w26.56 stick r -0.25 0.5
+w26.61 stick r -0.25 0.45
+w26.67 stick r -0.25 0.4
+w26.72 stick r -0.2 0.3
+w26.75 up RIGHT_STICK
+w26.78 stick r 0 0.2
+w26.83 stick r 0 0
+w27.55 stick l -0.1 1
+w27.60 stick l -0.15 1
+w27.67 stick r -0.1 0
+w27.73 stick r -0.85 -0.5
+w27.77 stick l -0.1 1
+w27.78 stick r -0.95 -0.3
+w27.82 stick l 0 1
+w27.85 stick r -0.95 -0.25
+w27.88 stick l 0.15 1
+w27.91 stick r -1 -0.25
+w27.93 stick l 0.45 0.9
+w27.96 stick r -1 -0.2
+w27.99 stick l 0.6 0.8
+w28.01 stick r -1 -0.15
+w28.04 stick l 0.65 0.75
+w28.09 stick l 0.75 0.65
+w28.10 stick r -1 -0.1
+w28.15 stick l 0.8 0.65
+w28.20 stick l 0.8 0.6
+w28.26 stick l 0.85 0.55
+w28.26 stick r -1 0
+w28.32 stick l 0.9 0.45
+w28.37 stick l 0.9 0.4
+w28.47 stick l 0.95 0.4
+w28.48 stick r -1 0.1
+w28.53 stick l 0.95 0.3
+w28.58 stick l 0.95 0.25
+w28.64 stick l 1 0.2
+w28.69 stick l 1 0.15
+w28.74 stick l 1 0.1
+w28.78 stick r -0.9 0.1
+w28.79 stick l 1 0
+w28.83 stick r -0.25 0
+w28.85 stick l 1 -0.1
+w28.88 stick r 0 0
+w28.90 stick l 0.95 -0.35
+w28.95 stick l 0.8 -0.6
+w29.00 stick l 0.7 -0.75
+w29.05 stick l 0.6 -0.85
+w29.11 stick l 0.5 -0.85
+w29.17 stick l 0.5 -0.9
+w29.22 stick l 0.45 -0.9
+w29.27 stick l 0.6 -0.8
+w29.27 stick r 0.15 0
+w29.33 stick l 0.85 -0.55
+w29.33 stick r 1 0
+w29.38 stick l 1 -0.25
+w29.39 stick r 1 -0.1
+w29.43 stick l 1 0
+w29.48 stick l 1 0.15
+w29.53 stick l 1 0.2
+w29.65 stick l 1 0.15
+w29.70 stick l 1 0.1
+w29.80 stick l 1 0
+w29.99 stick r 1 -0.15
+w30.03 stick l 1 -0.1
+w30.04 stick r 1 -0.2
+w30.09 stick l 1 -0.15
+w30.10 stick r 0.65 -0.3
+w30.16 stick r 0.7 -0.3
+w30.17 stick l 1 -0.1
+w30.21 down LEFT_SHOULDER
+w30.21 stick r 0.55 -0.3
+w30.22 stick l 1 0
+w30.26 stick r 0.1 0
+w30.27 stick l 0.9 0.45
+w30.32 stick r 0 0
+w30.32 stick l 0.75 0.65
+w30.37 stick l 0.75 0.7
+w30.41 up LEFT_SHOULDER
+w30.43 stick l 0.75 0.65
+w30.49 stick l 0.8 0.65
+w30.56 stick l 0.8 0.6
+w30.62 stick l 0.8 0.65
+w30.67 stick l 0.8 0.6
+w30.72 stick l 0.85 0.55
+w30.79 stick r 0.1 0
+w30.84 stick r 0.4 -0.1
+w30.89 stick r 1 0
+w30.90 stick l 0.85 0.5
+w30.96 stick l 0.9 0.45
+w30.96 stick r 1 -0.1
+w31.01 stick r 1 -0.15
+w31.03 stick l 0.95 0.35
+w31.08 stick l 1 0.2
+w31.13 stick l 1 0.15
+w31.14 down LEFT_SHOULDER
+w31.14 stick r 0.95 -0.15
+w31.18 stick l 0.95 0.3
+w31.19 stick r 0 0
+w31.23 stick l 0.75 0.65
+w31.29 stick l 0.65 0.75
+w31.34 stick l 0.5 0.85
+w31.48 stick l 0.5 0.9
+w31.53 stick l 0.45 0.9
+w31.68 stick l 0.4 0.9
+w31.86 stick l 0.4 0.95
+w31.91 stick l 0.4 0.9
+w31.97 stick l 0.4 0.95
+w31.98 stick r 0.1 0
+w32.03 stick r 0.4 0
+w32.08 stick r 0.35 0
+w32.14 stick r 0 0
+w32.17 stick l 0.4 0.9
+w32.22 stick l 0.45 0.9
+w32.28 up LEFT_SHOULDER
+w32.28 stick l 0.75 0.7
+w32.33 stick l 0.85 0.55
+w32.38 stick l 0.8 0.6
+w32.48 stick l 0.8 0.65
+w32.54 stick l 0.75 0.65
+w32.69 stick l 0.75 0.7
+w32.74 stick l 0.7 0.7
+w32.94 stick l 0.7 0.75
+w32.99 stick l 0.55 0.85
+w33.04 stick l 0.4 0.9
+w33.09 stick l 0.2 1
+w33.14 stick l 0 1
+w33.20 stick l -0.15 1
+w33.25 stick l -0.3 0.95
+w33.30 stick l -0.35 0.95
+w33.35 stick l -0.55 0.85
+w33.40 stick l -0.6 0.8
+w33.58 stick l -0.6 0.85
+w33.63 stick l -0.55 0.85
+w33.69 stick l -0.6 0.8
+w33.73 down LEFT_STICK
+w33.74 stick l -0.5 0.85
+w33.85 stick l -0.5 0.9
+w33.90 stick l -0.45 0.9
+w33.96 stick l -0.35 0.95
+w34.00 up LEFT_STICK
+w34.01 stick l -0.25 0.95
+w34.07 stick l -0.25 1
+w34.12 stick l -0.2 1
+w34.27 stick l -0.15 1
+w34.34 down LEFT_STICK
+w34.55 stick l -0.1 1
+w34.60 stick l 0 1
+w34.61 up LEFT_STICK
+w34.68 stick l 0.1 1
+w34.73 stick l 0.3 0.95
+w34.79 stick l 0.25 0.95
+w34.82 down LEFT_STICK
+w34.85 stick l 0 1
+w34.96 stick l 0.1 1
+w35.01 stick l 0.2 1
+w35.09 stick l 0.15 1
+w35.15 stick l 0 1
+w35.20 stick l -0.1 1
+w35.25 stick l 0 1
+w35.28 up LEFT_STICK
+w35.55 trigger r 0.2
+w35.56 trigger r 0.55
+w35.57 trigger r 0.95
+w35.58 trigger r 1
+w36.31 trigger r 0.95
+w36.31 trigger r 0.75
+w36.32 trigger r 0.55
+w36.33 trigger r 0.45
+w36.34 trigger r 0.15
+w36.35 trigger r 0
+w36.53 down RIGHT_SHOULDER
+w37.00 stick l 0 0.95
+w37.06 stick l 0 0.9
+w37.12 stick l -0.15 0.75
+w37.17 stick l -0.2 0.6
+w37.21 down LEFT_SHOULDER
+w37.21 up RIGHT_SHOULDER
+w37.22 stick l 0 0.4
+w37.24 trigger r 0.2
+w37.25 trigger r 0.25
+w37.26 trigger r 0.3
+w37.27 stick l 0 0.65
+w37.28 trigger r 0.35
+w37.32 trigger r 0.4
+w37.32 stick l 0 1
+w37.38 stick l 0.15 1
+w37.38 trigger r 0.35
+w37.40 trigger r 0.3
+w37.41 trigger r 0.25
+w37.43 trigger r 0.2
+w37.45 trigger r 0.15
+w37.46 trigger r 0
+w37.73 stick l 0.1 1
+w37.86 stick l 0 1
+w37.94 stick l -0.1 1
+w37.99 stick l -0.15 0.85
+w38.05 stick l -0.15 0.75
+w38.07 up LEFT_SHOULDER
+w38.10 stick l -0.25 0.75
+w38.26 stick l -0.2 0.75
+w38.31 stick l -0.2 0.8
+w38.43 stick l -0.15 0.8
+w38.48 stick l -0.15 0.75
+w38.57 stick l -0.1 0.75
+w38.62 stick l 0.2 0.85
+w38.64 trigger l 0.2
+w38.65 trigger l 0.45
+w38.66 trigger l 0.95
+w38.67 stick l 0.3 0.95
+w38.67 trigger l 1
+w38.73 stick l 0.25 0.95
+w38.79 stick l 0.25 1
+w39.01 stick l 0.2 1
+w39.06 stick l 0.1 1
+w39.12 stick l 0 1
+w39.34 trigger l 0.95
+w39.35 stick l 0 0.9
+w39.35 trigger l 0.75
+w39.35 trigger l 0.5
+w39.36 trigger l 0.3
+w39.37 trigger l 0.2
+w39.38 trigger l 0
+w39.40 stick l 0 0.55
+w39.45 stick l 0 0.4
+w39.50 stick l 0.1 0.4
+w39.53 trigger r 0.1
+w39.54 trigger r 0.2
+w39.55 stick l 0.2 0.55
+w39.55 trigger r 0.4
+w39.56 trigger r 0.5
+w39.57 trigger r 0.95
+w39.57 trigger r 1
+w39.61 stick l 0.35 0.95
+w39.71 stick l 0.4 0.95
+w39.87 stick l 0.4 0.9
+w39.94 stick l 0.45 0.9
+w40.05 stick r 0.1 0
+w40.10 stick r 0.9 -0.15
+w40.15 stick r 1 -0.2
+w40.20 stick r 1 -0.25
+w40.23 stick l 0.4 0.9
+w40.26 stick r 0.95 -0.25
+w40.28 stick l 0.2 1
+w40.31 stick r 0.95 -0.3
+w40.34 stick l 0 1
+w40.39 stick l -0.2 1
+w40.42 stick r 0.95 -0.35
+w40.44 stick l -0.35 0.95
+w40.47 stick r 0.75 -0.35
+w40.49 trigger r 0.9
+w40.50 stick l -0.5 0.85
+w40.50 trigger r 0.8
+w40.51 trigger r 0.6
+w40.52 trigger r 0.35
+w40.53 stick r 0 0
+w40.53 trigger r 0.25
+w40.53 trigger r 0.1
+w40.54 trigger r 0
+w40.55 stick l -0.6 0.8
+w40.61 stick l -0.7 0.7
+w40.66 stick l -0.75 0.65
+w40.72 stick l -0.8 0.6
+w40.85 down A
+w40.92 stick l -0.75 0.65
+w40.97 stick l -0.7 0.75
+w41.02 stick l -0.6 0.8
+w41.08 stick l -0.5 0.85
+w41.13 stick l -0.35 0.95
+w41.18 stick l -0.2 1
+w41.23 stick l -0.15 1
+w41.28 stick l -0.1 1
+w41.34 stick l 0 1
+w41.60 stick l 0.1 1
+w41.65 stick l 0.3 0.95
+w41.71 stick l 0.35 0.95
+w41.76 stick l 0.3 0.95
+w41.97 stick l 0.35 0.95
+w42.02 stick l 0.4 0.95
+w42.09 stick l 0.35 0.95
+w42.14 stick l 0.3 0.95
+w42.20 stick l 0.15 1
+w42.26 stick l 0 1
+w42.36 stick l -0.1 1
+w42.44 stick l 0 1
+w42.54 stick l 0.1 1
+w42.59 stick l 0.25 0.95
+w42.65 stick l 0.35 0.95
+w42.71 stick l 0.4 0.95
+w42.76 stick l 0.45 0.9
+w43.23 stick l 0.4 0.9
+w43.28 stick l 0.15 1
+w43.33 stick l 0.1 1
+w43.38 stick l 0 1
+w43.67 stick l 0.1 1
+w43.72 stick l 0.25 1
+w43.77 stick l 0.5 0.85
+w43.82 stick l 0.55 0.85
+w43.92 stick l 0.5 0.85
+w43.97 stick l 0.35 0.95
+w44.03 stick l 0 1
+w44.08 stick l -0.15 1
+w44.13 stick l -0.35 0.95
+w44.19 stick l -0.5 0.85
+w44.25 stick l -0.55 0.85
+w44.31 stick l -0.6 0.8
+w44.42 stick l -0.65 0.75
+w44.52 stick l -0.65 0.8
+w44.57 stick l -0.6 0.8
+w44.63 stick l -0.65 0.8
+w44.68 stick l -0.75 0.65
+w44.73 stick l -0.85 0.5
+w44.79 stick l -0.9 0.45
+w44.89 stick l -0.9 0.5
+w44.94 stick l -0.7 0.7
+w45.00 stick l -0.4 0.95
+w45.05 stick l 0 1
+w45.10 stick l 0.2 1
+w45.11 up A
+w45.16 stick l 0.35 0.95
+w45.17 down A
+w45.21 stick l 0.4 0.9
+w45.26 up A
+w45.26 stick l 0.5 0.9
+w45.31 stick l 0.55 0.85
+w45.51 stick l 0.6 0.8
+w45.57 stick l 0.65 0.75
+w45.64 stick l 0.7 0.75
+w45.65 stick r 0.15 0
+w45.69 stick l 0.7 0.7
+w45.70 stick r 1 0
+w45.74 stick l 0.7 0.75
+w45.80 stick l 0.4 0.9
+w45.85 stick l -0.15 1
+w45.86 stick r 0.9 0
+w45.90 stick l -0.4 0.95
+w45.91 stick r 0.1 0
+w45.96 stick l -0.55 0.85
+w45.96 stick r 0 0
+w46.01 stick l -0.6 0.8
+w46.06 stick l -0.65 0.75
+w46.11 stick l -0.7 0.7
+w46.17 stick l -0.75 0.7
+w46.29 stick l -0.75 0.65
+w46.40 stick l -0.75 0.7
+w46.45 stick l -0.65 0.75
+w46.47 stick r 0.15 0
+w46.50 stick l -0.35 0.95
+w46.52 stick r 0.55 -0.2
+w46.55 stick l -0.2 1
+w46.57 stick r 0.55 -0.35
+w46.61 stick l -0.1 1
+w46.63 stick r 0.5 -0.35
+w46.66 stick l 0 1
+w46.68 stick r 0.3 -0.3
+w46.73 stick r 0 0
+w47.30 stick r -0.1 0
+w47.36 stick r -0.75 -0.2
+w47.41 stick r -1 -0.1
+w47.57 stick r -0.9 0
+w47.62 stick r -0.4 0
+w47.67 stick r -0.15 0
+w47.72 stick r 0 0
+w48.09 stick l -0.1 1
+w48.34 stick l -0.15 1
+w48.42 stick l -0.1 1
+w48.62 down UP
+w48.77 up UP
+w48.80 stick l -0.15 1
+w49.08 stick l -0.2 1
+w49.82 stick l -0.15 1
+w50.05 stick l -0.1 1
+w50.35 stick r -0.15 0
+w50.37 stick l 0 1
+w50.40 stick r -0.75 0
+w50.45 stick r -1 -0.2
+w50.51 stick r -1 -0.15
+w50.52 stick l 0.1 1
+w50.57 stick l 0.15 1
+w50.62 stick l 0.2 1
+w50.66 stick r -1 -0.2
+w50.67 stick l 0.25 0.95
+w50.71 stick r -0.75 -0.1
+w50.76 stick l 0.3 0.95
+w50.76 stick r -0.3 0
+w50.81 stick r 0 0
+w51.65 stick l 0.25 0.95
+w51.86 down B
+w51.99 up B
+w52.31 stick l 0.3 0.95
+w52.54 down B
+w53.23 stick l 0.25 0.95
+w53.28 stick l 0.1 1
+w53.34 stick l 0 1
+w53.39 stick l -0.1 1
+w53.44 stick l -0.15 1
+w53.49 stick l -0.2 1
+w53.77 stick l -0.15 1
+w53.82 stick l -0.1 1
+w53.84 up B
+w53.87 stick l 0 1
+w54.02 stick l 0.1 1
+w54.22 stick l 0 1
+w54.23 stick r 0.1 0
+w54.28 stick r 0.4 0
+w54.32 stick l -0.1 1
+w54.33 stick r 0.4 -0.1
+w54.37 stick l -0.15 1
+w54.39 stick r 0.2 -0.15
+w54.42 stick l -0.2 1
+w54.44 stick r 0 0
+w54.49 stick r -0.55 -0.1
+w54.54 stick l -0.15 1
+w54.55 stick r -1 0
+w54.59 stick l -0.1 1
+w54.64 stick l 0 1
+w54.71 stick l 0.1 1
+w54.77 stick l 0.25 1
+w54.82 stick l 0.25 0.95
+w54.87 stick l 0.35 0.95
+w54.93 stick l 0.4 0.9
+w55.01 stick r -0.95 0
+w55.06 stick r 0 0
+w55.13 stick l 0.45 0.9
+w55.21 stick l 0.4 0.9
+w55.26 stick l 0.45 0.9
+w55.57 stick l 0.4 0.9
+w55.62 stick l 0.15 1
+w55.67 stick l 0 1
+w55.67 stick r 0.15 -0.15
+w55.73 stick l -0.1 1
+w55.73 stick r 0.3 -0.4
+w55.74 down LEFT_STICK
+w55.79 stick l -0.2 1
+w55.79 stick r 0.35 -0.6
+w55.91 stick r 0.3 -0.55
+w55.92 stick l -0.15 1
+w55.96 stick r 0.2 -0.4
+w55.97 stick l -0.1 1
+w56.02 stick r 0 0
+w56.02 stick l 0 1
+w56.26 stick l 0.1 1
+w56.64 stick l 0 1
+w56.80 up LEFT_STICK
+w56.81 stick l 0.1 1
+w56.86 stick l 0.25 0.95
+w56.91 stick l 0.4 0.9
+w57.01 stick l 0.35 0.95
+w57.07 stick l 0.3 0.95
+w57.32 stick l 0.35 0.95
+w57.38 stick l 0.45 0.85
+w57.43 stick l 0.25 0.85
+w57.48 stick l 0.15 1
+w57.54 stick l 0 1
+w57.65 stick l 0.1 1
+w57.77 stick l 0.15 1
+w57.78 down A
+w57.82 stick l 0.2 1
+w57.92 stick l 0.15 1
+w58.11 stick l 0.2 1
+w58.56 stick l 0.15 1
+w58.62 stick l 0 1
+w58.85 stick l -0.1 1
+w59.08 stick l 0 1
+w59.25 stick l -0.1 1
+w59.62 stick l -0.15 1
+w59.69 stick l -0.2 1
+w59.74 stick l -0.25 1
+w59.79 stick l -0.3 0.95
+w59.91 up A
+w60.09 stick l -0.35 0.95
+w60.14 stick l -0.3 0.95
+w60.16 stick r -0.1 -0.1
+w60.20 stick l -0.25 0.95
+w60.22 stick r -0.35 -0.15
+w60.25 stick l -0.1 1
+w60.27 stick r -0.65 -0.25
+w60.30 stick l 0 1
+w60.32 stick r -0.9 -0.3
+w60.36 stick l 0.1 1
+w60.37 stick r -0.7 -0.15
+w60.41 stick l 0.45 0.9
+w60.42 stick r 0 0
+w60.46 stick l 0.5 0.85
+w60.52 stick l 0.4 0.9
+w60.78 stick l 0.35 0.85
+w60.84 stick l 0.2 0.45
+w60.89 stick l 0 0.2
+w60.92 down Y
+w60.94 stick l 0 0
+w61.05 up Y
+w63.80 down X
+w63.95 up X
+w64.63 down B
+w64.75 up B
+w66.21 stick r -0.1 0
+w66.27 stick r -0.55 -0.15
+w66.32 stick r -0.95 -0.3
+w66.71 stick r -0.9 -0.25
+w66.77 stick r 0 0
+w67.92 stick l 0.15 -0.1
+w67.94 trigger l 0.25
+w67.95 trigger l 0.35
+w67.95 trigger l 0.55
+w67.96 trigger l 0.85
+w67.97 stick l 0.5 -0.2
+w67.97 trigger l 1
+w68.02 stick l 0.95 -0.25
+w68.08 stick l 1 -0.2
+w68.14 stick l 1 -0.15
+w68.19 stick l 1 -0.1
+w68.32 stick l 1 0
+w68.56 stick l 1 -0.1
+w68.74 stick l 1 -0.15
+w68.88 stick l 0.95 -0.15
+w68.93 stick l 0.45 -0.1
+w68.97 trigger l 0.85
+w68.98 trigger l 0.6
+w68.99 stick l 0.2 0
+w68.99 trigger l 0.45
+w69.00 trigger l 0.25
+w69.01 trigger l 0
+w69.04 stick l 0.1 0
+w69.09 stick l 0.9 -0.1
+w69.14 stick l 1 0
+w69.25 stick r -0.2 0
+w69.31 stick r -1 0
+w70.36 stick r -0.85 0
+w70.39 stick l 0.8 0
+w70.41 stick r 0 0
+w70.45 stick l 0 0
+w70.64 trigger l 0.2
+w70.65 trigger l 0.3
+w70.65 trigger l 0.45
+w70.66 trigger l 0.75
+w70.67 trigger l 1
+w70.69 stick l 0.1 0
+w70.74 stick l 0.55 -0.1
+w70.79 stick l 1 -0.2
+w70.85 stick l 1 -0.1
+w70.90 stick l 1 0
+w71.43 stick r -0.2 0
+w71.49 stick r -0.8 -0.1
+w71.54 stick r -1 0
+w72.18 stick r -0.95 0
+w72.23 stick r -0.6 0
+w72.29 stick r 0 0
+w72.32 trigger l 0.75
+w72.33 trigger l 0.5
+w72.33 trigger r 0.25
+w72.34 stick l 0.95 0
+w72.34 trigger l 0.35
+w72.34 trigger r 0.35
+w72.35 trigger l 0.2
+w72.35 trigger r 0.5
+w72.36 trigger l 0
+w72.36 trigger r 0.65
+w72.36 trigger r 0.9
+w72.37 trigger r 1
+w72.39 stick l 0.25 0.1
+w72.44 stick l 0 0
+w72.81 stick l -0.1 0
+w72.86 stick l -0.45 0
+w72.91 stick l -1 0
+w73.24 stick l -1 -0.1
+w73.40 stick l -1 -0.15
+w73.46 stick l -1 -0.2
+w73.62 stick l -1 -0.25
+w73.67 stick l -0.95 -0.25
+w73.74 stick l -0.95 -0.3
+w73.94 stick l -0.95 -0.35
+w74.07 stick l -0.95 -0.3
+w74.13 stick l -1 -0.25
+w74.18 stick l -0.95 -0.35
+w74.23 stick l -0.95 -0.3
+w74.29 stick l 0 0
+w74.60 stick r -0.1 -0.1
+w74.64 stick l -0.1 0
+w74.65 stick r -0.75 -0.45
+w74.69 stick l -0.5 -0.15
+w74.70 stick r -0.9 -0.45
+w74.75 stick l -1 -0.15
+w74.75 stick r -0.9 -0.4
+w74.82 stick r -0.95 -0.4
+w74.83 stick l -1 -0.2
+w74.87 stick r -0.95 -0.35
+w74.89 stick l -0.75 -0.15
+w74.92 stick r -0.7 -0.1
+w74.94 stick l 0 0
+w74.97 stick r 0 0
+w75.25 stick l -0.15 0
+w75.30 stick l -1 -0.15
+w75.35 stick l -1 -0.2
+w75.40 stick l -0.95 -0.3
+w75.51 stick l -0.95 -0.35
+w75.65 stick r -0.1 0
+w75.66 stick l -0.95 -0.4
+w75.70 stick r -0.75 -0.3
+w75.71 stick l -0.9 -0.4
+w75.76 stick r -0.95 -0.3
+w75.76 stick l -0.95 -0.35
+w75.81 stick l 0 0
+w75.88 stick r -0.95 -0.25
+w75.93 stick r -0.65 0
+w75.98 stick r 0 0
+w76.54 stick l -0.1 -0.1
+w76.59 stick l -0.55 -0.3
+w76.65 stick l -0.95 -0.3
+w76.74 stick l -0.95 -0.35
+w76.79 stick l 0 0
+w77.56 stick l 0.1 0
+w77.62 stick l 0.65 0.25
+w77.67 stick l 0.95 0.3
+w77.72 stick l 0.95 0.35
+w77.82 stick l 0.9 0.4
+w77.87 stick l 0.45 0.35
+w77.93 stick l 0.1 0.2
+w77.98 stick l 0 0
+w78.16 stick l -0.25 0
+w78.21 stick l -1 0
+w78.27 stick l -1 -0.1
+w78.35 stick l -1 -0.15
+w78.47 stick l -1 -0.2
+w78.57 stick l -1 -0.25
+w78.62 stick l -0.95 -0.3
+w78.67 stick l 0 0
+w78.88 stick l 0.15 0.1
+w78.93 stick l 0.75 0.2
+w78.98 stick l 0.8 0.25
+w79.04 stick l 0.7 0.2
+w79.09 stick l 0.3 0.1
+w79.14 stick l 0 0
+w79.24 stick l -0.2 -0.1
+w79.29 stick l -0.95 -0.35
+w79.35 stick l -0.9 -0.45
+w79.44 stick l -0.9 -0.4
+w79.49 stick l 0 0
+w79.72 stick l 0.1 0
+w79.77 stick l 0.7 0.15
+w79.77 trigger r 0.95
+w79.78 trigger r 0.9
+w79.79 trigger r 0.85
+w79.80 trigger r 0.8
+w79.81 trigger r 0.75
+w79.82 stick l 1 0.15
+w79.82 trigger r 0.7
+w79.83 trigger r 0.65
+w79.89 stick l 1 0.2
+w79.89 trigger r 0.6
+w79.92 trigger r 0.5
+w79.93 trigger r 0.45
+w79.94 trigger r 0.4
+w79.94 trigger r 0.3
+w79.95 trigger r 0.25
+w79.96 trigger r 0.15
+w79.97 trigger r 0
+w80.03 stick l 1 0.25
+w80.09 stick l 0.95 0.25
+w80.15 stick l 0.95 0.3
+w80.23 stick l 0.95 0.35
+w80.28 stick l 0.9 0.4
+w80.33 stick l 0.9 0.45
+w80.38 stick l 0.8 0.5
+w80.42 trigger r 0.1
+w80.42 trigger r 0.25
+w80.43 stick l 0.4 0.3
+w80.43 trigger r 0.35
+w80.44 trigger r 0.6
+w80.45 trigger r 0.9
+w80.46 trigger r 1
+w80.48 stick l 0.3 0.2
+w80.54 stick l 0 0
+w80.63 stick l -0.15 0
+w80.68 stick l -1 -0.1
+w80.73 stick l -1 -0.2
+w80.98 stick l -1 -0.25
+w81.03 stick l -0.95 -0.25
+w81.08 stick l 0 0
+w81.43 stick l 0.1 0
+w81.48 stick l 0.6 0.1
+w81.54 stick l 1 0
+w81.59 stick l 1 0.1
+w81.64 stick l 0.8 0.2
+w81.69 stick l 0 0
+w81.99 stick l -0.2 -0.1
+w82.04 stick l -1 -0.2
+w82.10 stick l -0.95 -0.25
+w82.26 stick l -0.95 -0.3
+w82.31 stick l 0 0
+w83.21 stick l -0.1 0
+w83.26 stick l -0.55 -0.15
+w83.32 stick l -1 -0.2
+w83.37 stick l -0.95 -0.3
+w83.42 stick l 0 0
+w83.95 stick l 0.1 0
+w84.00 stick l 0.9 -0.1
+w84.05 stick l 1 0
+w84.10 stick l 1 0.2
+w84.17 stick l 0.95 0.25
+w84.23 stick l 0 0
+w84.51 stick l -0.15 0
+w84.56 stick l -1 -0.1
+w84.63 stick l -1 -0.15
+w84.68 stick l -1 -0.2
+w84.75 stick l -1 -0.15
+w84.80 stick l -0.75 -0.25
+w84.85 stick l 0 0
+w85.17 stick l 0.15 0
+w85.22 stick l 0.95 0.2
+w85.27 stick l 1 0.15
+w85.33 stick l 1 0.2
+w85.38 stick l 0.75 0.2
+w85.44 stick l 0 0
+w85.97 stick l -0.15 0
+w86.02 stick l -0.5 -0.15
+w86.07 stick l -0.45 -0.2
+w86.13 stick l 0 0
+w86.60 stick l 0.1 0
+w86.66 stick l 0.3 0.1
+w86.71 stick l 0.6 0.2
+w86.77 stick l 0.95 0.25
+w86.82 stick l 0.9 0.25
+w86.87 stick l 0.45 0.2
+w86.92 stick l 0 0
+w87.39 stick l -0.1 0
+w87.45 stick l -0.95 0
+w87.50 stick l -1 -0.1
+w87.56 stick l -1 -0.2
+w87.61 stick l -0.5 -0.2
+w87.66 stick l 0 0
+w89.08 trigger r 0.95
+w89.13 trigger l 0.15
+w89.13 trigger r 0
+w89.14 trigger l 0.45
+w89.15 trigger l 0.8
+w89.16 trigger l 1
+w89.17 stick l 0.1 0
+w89.23 stick l 0.3 0.1
+w89.28 stick l 0.45 0.2
+w89.33 stick l 0.5 0.2
+w89.39 stick l 0.75 0.25
+w89.44 stick l 0.85 0.2
+w89.50 stick l 0.9 0.15
+w89.55 stick l 0.9 0
+w89.63 stick l 0.85 0
+w89.69 stick l 0.55 0
+w89.74 stick l 0 0
+w90.00 stick l -0.15 0
+w90.05 stick l -0.5 -0.15
+w90.10 stick l -0.9 -0.3
+w90.15 stick l -0.95 -0.3
+w90.21 stick l -0.95 -0.35
+w90.26 stick l -0.9 -0.4
+w90.32 stick l -0.9 -0.5
+w90.37 stick l -0.75 -0.65
+w90.42 stick l -0.7 -0.75
+w90.48 stick l -0.65 -0.75
+w90.53 stick l -0.6 -0.8
+w91.13 stick l -0.55 -0.85
+w91.19 stick l -0.5 -0.85
+w91.25 stick l -0.5 -0.9
+w91.30 stick l -0.4 -0.9
+w91.35 stick l -0.35 -0.95
+w91.40 stick l -0.25 -1
+w91.46 stick l 0 -1
+w91.51 stick l 0 -0.55
+w91.56 stick l 0.15 -0.35
+w91.61 stick l 0 -0.2
+w91.62 trigger l 0.9
+w91.63 trigger l 0.75
+w91.63 trigger l 0.55
+w91.64 trigger l 0.45
+w91.65 trigger l 0.4
+w91.66 stick r 0.2 -0.2
+w91.66 trigger l 0.2
+w91.67 stick l 0 0
+w91.67 trigger l 0
+w91.72 stick r 0.65 -0.55
+w91.77 stick r 0.8 -0.6
+w91.82 stick r 0.75 -0.65
+w92.02 stick r 0.7 -0.6
+w92.07 stick r 0.4 -0.35
+w92.12 stick r 0 0
+w92.74 stick r -0.1 0
+w92.79 stick r -0.6 0
+w92.85 stick r -1 0
+w93.09 trigger l 0.2
+w93.10 trigger l 0.25
+w93.11 trigger l 0.4
+w93.13 trigger l 0.5
+w93.14 trigger l 0.6
+w93.14 trigger l 0.65
+w93.15 trigger l 0.7
+w93.17 trigger l 0.75
+w93.18 stick r -0.95 0
+w93.19 trigger l 0.7
+w93.23 trigger r 0.15
+w93.23 stick r -0.65 0
+w93.23 trigger l 0.65
+w93.23 trigger r 0.2
+w93.24 trigger l 0.6
+w93.24 trigger r 0.3
+w93.25 trigger l 0.55
+w93.25 trigger r 0.4
+w93.26 trigger l 0.5
+w93.26 trigger r 0.45
+w93.27 trigger l 0.45
+w93.27 trigger r 0.5
+w93.28 trigger l 0.35
+w93.28 trigger r 0.7
+w93.29 stick r 0 0
+w93.29 trigger l 0.25
+w93.29 trigger r 0.8
+w93.30 trigger l 0.15
+w93.30 trigger r 0.95
+w93.31 trigger l 0
+w93.31 trigger r 1
+w93.82 stick r 0 -0.1
+w93.87 stick r 0.2 -0.5
+w93.93 stick r 0.5 -0.9
+w93.98 stick r 0.45 -0.9
+w94.05 stick r 0.4 -0.9
+w94.11 stick r 0.2 -1
+w94.16 stick r -0.1 -0.95
+w94.22 stick r -0.2 -0.55
+w94.27 stick r -0.3 -0.3
+w94.33 stick r -0.3 -0.1
+w94.34 stick l -0.1 0
+w94.38 stick r -0.45 0
+w94.39 stick l -0.5 0
+w94.43 stick r -0.85 0
+w94.45 stick l -1 0.1
+w94.48 stick r -0.95 0.3
+w94.50 stick l -1 0
+w94.53 stick r -0.85 0.55
+w94.59 stick r -0.75 0.65
+w94.71 stick l -1 0.1
+w94.71 stick r -0.7 0.7
+w94.76 stick l -0.5 0.15
+w94.76 stick r -0.4 0.45
+w94.76 trigger r 0.95
+w94.77 trigger r 0.85
+w94.78 trigger r 0.8
+w94.78 trigger r 0.7
+w94.79 trigger r 0.65
+w94.81 stick l 0 0
+w94.81 stick r 0 0
+w94.81 trigger r 0.6
+w94.83 trigger r 0.55
+w94.83 trigger r 0.5
+w94.85 trigger r 0.45
+w94.86 trigger r 0.35
+w94.87 trigger r 0.3
+w94.88 trigger r 0.25
+w94.89 trigger r 0.2
+w94.90 trigger r 0.1
+w94.90 trigger r 0
+w95.5 stick l 0 0
+w95.5 stick r 0 0
+w95.5 trigger l 0
+w95.5 trigger r 0
