@@ -183,6 +183,10 @@ pub const USER_QUAD_MASK: u32 = 0x109;
 pub(crate) mod flags {
     pub const RAW_BUFFERS: u64 = 1 << 4;
     pub const DOUBLES: u64 = 1 << 2;
+    /// 16-bit types present, as native 16-bit operations
+    /// (`crate::emit::OPT_NATIVE_F16`): LowPrecisionPresent and
+    /// UseNativeLowPrecision; `SFI0` Native16BitOps.
+    pub const NATIVE_16BIT: u64 = 1 << 5 | 1 << 23;
     /// ForceEarlyDepthStencil (no `SFI0` bit).
     pub const EARLY_DEPTH: u64 = 1 << 3;
     pub const STENCIL_REF: u64 = 1 << 11;
@@ -444,7 +448,25 @@ impl Shader {
         // project's pull requests 526 and 542 measured the same on an RTX
         // 5090). Clamped, the access is still past every host buffer, which
         // is bounded as before.
-        let bounded: Vec<V>;
+        // An f16's bits widened to f32 (`legacyF16ToF32`) as the bits'
+        // `half` extended (`fpext`), where the host runs native 16-bit
+        // operations (`crate::emit::OPT_F16_WIDEN`): the same value for
+        // every half (a NaN stays a NaN), and the host's compiler sees the
+        // `half`, so `fptrunc(op(fpext a, fpext b))` can be its 16-bit op.
+        if opcode == 131
+            && args.len() == 1
+            && self.m.type_of(args[0]) == self.t.i32
+            && super::shader_opt() & super::OPT_F16_WIDEN != 0
+            && super::native_f16()
+        {
+            let (half, i16t) = (self.m.half(), self.m.int(16));
+            let bits = self.m.cast(block, super::bitcode::Cast::Trunc, args[0], i16t);
+            let h = self.m.cast(block, super::bitcode::Cast::Bitcast, bits, half);
+            self.flags |= flags::NATIVE_16BIT;
+            return self.m.cast(block, super::bitcode::Cast::FpExt, h, ret);
+        }
+        let mut bounded_stack = [V::Const(0); 16];
+        let bounded_heap: Vec<V>;
         let args = match opcode {
             // rawBufferLoad, rawBufferStore: bytes. bufferLoad, bufferStore:
             // elements of at most 16 bytes. atomicCompareExchange, atomicBinOp:
@@ -456,25 +478,36 @@ impl Shader {
                 if args.len() > at && self.m.type_of(args[at]) == i32t {
                     let last = self.m.i32(most);
                     let v = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[args[at], last]);
-                    let mut all = args.to_vec();
-                    all[at] = v;
-                    bounded = all;
-                    &bounded[..]
+                    if args.len() <= bounded_stack.len() {
+                        bounded_stack[..args.len()].copy_from_slice(args);
+                        bounded_stack[at] = v;
+                        &bounded_stack[..args.len()]
+                    } else {
+                        let mut all = args.to_vec();
+                        all[at] = v;
+                        bounded_heap = all;
+                        &bounded_heap[..]
+                    }
                 } else {
                     args
                 }
             }
             _ => args,
         };
-        let mut params = vec![self.t.i32];
-        params.extend(args.iter().map(|&a| self.m.type_of(a)));
-        let fty = self.m.func_ty(ret, params);
-        self.m.ptr(fty);
-        let f = self
-            .m
-            .function(&format!("dx.op.{name}"), fty, Some(attr), false);
-        let mut all = vec![self.m.i32(opcode)];
-        all.extend(args);
+        let f = if let Some(f) = self.m.existing_dx_op(name, ret, self.t.i32, args) {
+            f
+        } else {
+            let mut params = Vec::with_capacity(1 + args.len());
+            params.push(self.t.i32);
+            params.extend(args.iter().map(|&a| self.m.type_of(a)));
+            let fty = self.m.func_ty(ret, params);
+            self.m.ptr(fty);
+            self.m
+                .function(&format!("dx.op.{name}"), fty, Some(attr), false)
+        };
+        let mut all = Vec::with_capacity(1 + args.len());
+        all.push(self.m.i32(opcode));
+        all.extend_from_slice(args);
         self.m.call(block, f, all)
     }
 
@@ -1100,6 +1133,14 @@ impl Shader {
         self.m.named_md("dx.shaderModel", vec![sm]);
         self.m.named_md("dx.entryPoints", vec![entry]);
 
+        // (`NOCX_JOIN_EDGES`: one exit block for a loop whose exits all lead
+        // to one join, as DXC writes them; before the latches are made one)
+        // Only the classified light gathers ([`JOIN_EDGE_PROGRAMS`]): their register count is what
+        // the cleanup lowers (192 -> 168 VGPRs on RDNA 4); over every program it gave players
+        // freezes of 5-12 s. `NOCX_JOIN_EDGES=0` turns it off.
+        if super::join_edges() && JOIN_EDGE_PROGRAMS.binary_search(&super::by_hash::current_hash()).is_ok() {
+            self.m.skip_empty_edges();
+        }
         // dxil-spirv's structurizer (vkd3d-proton v3.1-83 and later) takes
         // the module as the lowering made it, once every loop has one latch.
         self.m.single_latches();
@@ -1149,6 +1190,9 @@ impl Shader {
         }
         if self.flags & flags::RAYTRACING_TIER_1_1 != 0 {
             features |= 0x10_0000;
+        }
+        if self.flags & flags::NATIVE_16BIT != 0 {
+            features |= 0x4_0000;
         }
         let sfi0 = features.to_le_bytes();
         let isg1 = container::signature(&self.inputs, true);
@@ -1230,3 +1274,71 @@ impl Shader {
         Some(self.m.md_node(list))
     }
 }
+
+/// The classified light gathers ([`crate::emit::join_edges`]), by hash, in order.
+const JOIN_EDGE_PROGRAMS: &[u64] = &[
+    0x0184869d6e47e5fa,
+    0x037ba4fa5aecbf89,
+    0x06796b9a23b4a7b1,
+    0x0a4eca09cad151c0,
+    0x0d6e8ac93ccea91b,
+    0x13f18b271bfdaca6,
+    0x1ac5f63486c4698b,
+    0x20ab5ea44cad8dca,
+    0x26cf79a814c4a7c8,
+    0x2862e80ae0bfbd1f,
+    0x2d1a812e23c2b70f,
+    0x2dc1a06791036e46,
+    0x481d8caa494c661c,
+    0x4a88a9732b2f30c4,
+    0x4c97c2ac777ebc3c,
+    0x4c9cd93d98b9347f,
+    0x4fed4bf6248dbea2,
+    0x542917a7b1af4dcd,
+    0x5b919f378a79b1a1,
+    0x5d31643ffcd84085,
+    0x5e197ce95da2d6ad,
+    0x6697dff15287e544,
+    0x7398df71d31fc190,
+    0x756fa3f4e4b4e935,
+    0x776d835da5ffa646,
+    0x782e8e19cfa21ce1,
+    0x7a071f906f98311b,
+    0x7c1419b5888b6d38,
+    0x84eafa50504bc9ef,
+    0x85f8e9aba7fde2a6,
+    0x87df99711607dd60,
+    0x8a7b68076089f7a8,
+    0x8bbcbda6008eaa37,
+    0x8d0899ce5fcf72a7,
+    0x90f66a7ce8cd6085,
+    0x915ed81ea580a276,
+    0x919bafe017d59512,
+    0x95233550c259a69e,
+    0x962a7cfc5520cf4f,
+    0x9c15f00bc28065f6,
+    0x9c6637ef8c1f1d96,
+    0xa76402b7158613cf,
+    0xa9983f75e1e974a1,
+    0xab8bd5a9904baf76,
+    0xb3077d23eaff71b8,
+    0xb461734931c923ed,
+    0xb4939788e50c1ed7,
+    0xb90ad53ea8b086b0,
+    0xbba90b2f0ff2eada,
+    0xbc6ca78d5425c179,
+    0xc33149466b5352ed,
+    0xc5c4a7e31b5aa399,
+    0xc7feccae4e01e454,
+    0xce30cb330ef34306,
+    0xd1934235b4c1a802,
+    0xdafaedf3b3cf3c09,
+    0xdb18772fff8e2c62,
+    0xdd1a1a8167ae636e,
+    0xdf3aef23e6df0b24,
+    0xe5008781a83e9e6d,
+    0xe510f34f4e2abadb,
+    0xe71c92f2a86c8760,
+    0xede59e0c382bd4d9,
+    0xfb251bdc3c450bd3,
+];

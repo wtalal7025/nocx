@@ -1,7 +1,112 @@
 # Changelog
 
-All notable changes to nocx are recorded here. Numbers in this file were
-measured on real hardware unless the line says otherwise.
+All notable changes to Dragon are recorded here. Dragon was previously known
+as Nocx. The program file is still `nocx.exe`. Numbers in this file were
+measured on real hardware unless the line says otherwise. A number from one
+card is that card, not a promise for every PC.
+
+## v0.0.6 — 2026-12-12
+
+The download matches the name. The game layer is the same program as v0.0.5.
+
+### New
+
+- The launcher sidebar, the desktop name, and this page say Dragon.
+- About says Dragon was previously known as Nocx, and names Archie, awoofer,
+  Copper, piner, sil3nt, and withdrawals for support and feedback.
+- On a current Linux, `nocx.exe` can be opened directly once the launcher
+  has set the game folder.
+
+## v0.0.5 — 2026-12-11
+
+A new first screen, no compile bar during play, and the CPU and GPU work
+since v0.0.4. All numbers below were measured on one RX 9070 XT (RDNA 4);
+RDNA 2 and 3 were not tested.
+
+### New
+
+- **The nocx first screen.** From the first frame until the game shows a
+  picture of its own, the screen is black with the nocx logo, in place of
+  the game's grey-blue account-picker screen. The game's "Account picker /
+  Player" prompts are moved from the bottom right to just under the logo.
+  `NOCX_SPLASH=0` brings back the game's own screen. Only on the SDR swap
+  chain; with HDR10 the game's screen shows as before.
+- **The pipeline bar is under the logo.** While nocx holds the game at its
+  first screen to load the pipelines of earlier runs, the progress bar
+  stands under the logo instead of across the top of the picture.
+- **No compile bar during play.** Pipelines the game first uses in play are
+  still compiled, in the background, but the bar no longer appears over the
+  game. `NOCX_PIPELINE_BAR=1` brings it back. The bar's ends are round.
+- **Button prompts follow the device you use.** `NOCX_PROMPTS` (and the
+  launcher's and the F10 menu's Button prompts) take `auto`, `keyboard`,
+  `controller` or `off`. With `auto` and mouse and keyboard on, prompts show
+  key caps while you use keyboard and mouse and the controller's buttons
+  from the moment you press one on a pad (PlayStation pictures for a
+  DualShock 4 or DualSense). A prompt already on screen keeps its picture
+  until the game draws it again. `off` shows no button pictures. The old
+  value `xbox` reads as `controller`.
+- **Key caps in the game's own lettering.** Labels are drawn with the
+  game's art-deco face (single keys in its bold cut, words such as SHIFT in
+  its condensed cut, all capitals as the game sets its prompts), taken from
+  the game's font library as it loads. Before, they asked the host for
+  Segoe UI, which Proton prefixes lack, so Wine drew them in a serif face.
+  The arrows and the Enter and Backspace signs are drawn by Dragon.
+- **Dragon.** The build is now called Dragon: the first screen's logo, the
+  window title, the overlay and the launcher. Settings (`NOCX_*`), folders
+  and `nocx.exe` keep their names, so existing setups keep working.
+
+### Fixed
+
+- **Root constant buffers without a host copy read zeros.** Before, their
+  parameter was left unset, which after a root signature change reads at
+  address 0. A GPU page fault at address 0 was seen once in 13 minutes of
+  play (a ring reset here; on a kernel without per-ring reset, a full GPU
+  reset that restarts the desktop). This path is one way to that fault; it
+  is not yet shown to be the one.
+
+- **Negative ray minimum distances.** A ray-query site whose
+  minimum distance is a register could be handed a negative value, which
+  the driver may not take. The minimum is now clamped at zero when it can
+  be negative (larp `67f33f4`).
+- **Waits on the card no longer hang forever when the device is lost.**
+  The long waits for read-backs, card copies and submissions now check for
+  a removed device every second and stop the run with that reason, and
+  warn every minute while they wait on a device still present (as larp
+  does).
+
+### Performance
+
+- **Sends folded into graphics submissions** (`NOCX_FOLD_SENDS`, on; `0`
+  turns it off). Standing scene, 4 sets: median 41.9 → 43.0 fps, 1% lows
+  28.2 → 30.8 fps, frames under 30 fps 1.60% → 0.78%.
+- Geometry tiles are mapped behind the copies sent
+  (`NOCX_TILES_AFTER_COPIES`, on), the Jaxe 12.10.1 translator changes, a
+  larger indirect budget, and more pipeline workers while the game is held.
+  None of these separated from run-to-run noise (1–2 fps) on their own.
+- Opt-in, off by default: `NOCX_COPY_DIRECT`, `NOCX_COMPUTE_CPU_WAITS`,
+  `NOCX_REBAR_BUFOBJ`, `NOCX_REBAR_TAKEN`. None measured faster here.
+- On the moving Vice City route (70% save, settings as shipped): median
+  34.0 fps, 1% lows 19.8 fps. v0.0.4 was not measured on this route, so
+  there is no before/after for it.
+
+### Tools
+
+- `NOCX_INPUT_RECORD` records the pad, and input scripts take `w<seconds>`
+  times counted from the world loading, so a route replays the same way.
+  `tools/routes/vc70-95.script`, `perf_harness --world`, and
+  `NOCX_PERF_BEFORE_RUN` to restore a save before each run.
+- `perf_harness` reports 1% and 0.1% lows from per-window frame-time
+  histograms.
+
+### Credits
+
+The first screen follows PengVIn's (logo on black, the game's prompts moved
+under it); nocx's is its own code. Ports and ideas from Jaxe (12.10.1
+translator), MiniXS (tiles behind copies), VictoryArch VA-1.1.4 (pipeline
+preload) and freaky-larp 2.1.0 (ReBAR copies, opt-in). The controller
+pictures beside key caps follow PengVIn's RICO layout (icon classes in an
+ActionScript block); the ray minimum clamp and the bounded waits come from
+larp. All three are GPL-3, like nocx.
 
 ## v0.0.4 — 2026-12-08
 

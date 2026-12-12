@@ -930,12 +930,162 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 fn preload() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("NOCX_PRELOAD").is_none_or(|v| v != "0");
+        let on = std::env::var("NOCX_PRELOAD").ok().is_none_or(|v| v.trim() != "0");
         if !on {
             tracing::info!("pipelines: none made ahead (NOCX_PRELOAD=0); each made at its first draw");
         }
         on
     })
+}
+
+/// What `NOCX_PRELOAD` asks for ([`preload_mode`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreloadMode {
+    /// A normal run.
+    Off,
+    /// `exit`: make the pipelines the list of earlier runs names, write
+    /// their blobs, and leave before any input ([`preload_done`]); the
+    /// launcher's Prepare.
+    Exit,
+    /// `play`: the same preload while the title holds at its menu, with its
+    /// progress file; when the hold ends the file says `done` once and the
+    /// title goes on as a normal run.
+    Play,
+}
+
+/// `NOCX_PRELOAD`'s value as a [`PreloadMode`], case and whitespace ignored.
+/// Anything else (unset, `1`, `0`) is [`PreloadMode::Off`].
+fn preload_mode(value: Option<&str>) -> PreloadMode {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("exit") => PreloadMode::Exit,
+        Some("play") => PreloadMode::Play,
+        _ => PreloadMode::Off,
+    }
+}
+
+/// This run's [`PreloadMode`], read once.
+fn preload_mode_now() -> PreloadMode {
+    static MODE: OnceLock<PreloadMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = preload_mode(std::env::var("NOCX_PRELOAD").ok().as_deref());
+        if mode != PreloadMode::Off {
+            tracing::info!(?mode, "pipelines: a preload run (NOCX_PRELOAD), its progress in {PRELOAD_PROGRESS_FILE}");
+        }
+        mode
+    })
+}
+
+/// Set once a `play` preload's hold has ended: from then on a normal run.
+static PRELOAD_OVER: AtomicBool = AtomicBool::new(false);
+
+/// Whether the preload part of the run is still going.
+fn preload_ongoing() -> bool {
+    preload_mode_now() != PreloadMode::Off && !PRELOAD_OVER.load(Ordering::Relaxed)
+}
+
+/// The hold has ended ([`progress`]): a preload run says `done` and, for
+/// [`PreloadMode::Exit`], leaves once its blobs are written.
+fn hold_over(made: u64, compiled: u64, loaded: u64) {
+    match preload_mode_now() {
+        PreloadMode::Off => {}
+        PreloadMode::Play => {
+            if !PRELOAD_OVER.swap(true, Ordering::Relaxed) {
+                write_preload_progress(&PreloadProgress::now("done", made, made, compiled, loaded));
+                tracing::info!(made, "pipelines: preload done, the title plays on");
+            }
+        }
+        PreloadMode::Exit => preload_done(made, compiled, loaded),
+    }
+}
+
+/// `NOCX_PRELOAD=exit`'s end: the list and the blobs on disk (at most
+/// `NOCX_PRELOAD_FLUSH_S`, default 120 s, for the writer), `done`, exit 0.
+fn preload_done(made: u64, compiled: u64, loaded: u64) {
+    super::blobs::save_created();
+    let limit = Duration::from_secs(
+        std::env::var("NOCX_PRELOAD_FLUSH_S").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(120),
+    );
+    let began = Instant::now();
+    let mut written: Option<Instant> = None;
+    // (With a fixed wait of 10 s one of VictoryArch's runs left 5,722 of
+    // 74,632 blobs unwritten.)
+    while !(began.elapsed() >= limit || (super::blobs::queued_writes() == 0 && began.elapsed() >= Duration::from_secs(1))) {
+        if written.is_none_or(|t| t.elapsed() >= PRELOAD_PROGRESS_EVERY) {
+            written = Some(Instant::now());
+            write_preload_progress(&PreloadProgress::now("flushing", made, made, compiled, loaded));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let not_written = super::blobs::queued_writes();
+    write_preload_progress(&PreloadProgress::now("done", made, made, compiled, loaded));
+    tracing::info!(made, blobs_not_written = not_written, "pipelines: preload done, leaving");
+    std::process::exit(0);
+}
+
+/// When the progress thread began: a preload's `elapsed_ms` counts from it.
+static PROGRESS_BEGAN: OnceLock<Instant> = OnceLock::new();
+
+/// How often a preload run rewrites [`PRELOAD_PROGRESS_FILE`].
+const PRELOAD_PROGRESS_EVERY: Duration = Duration::from_secs(1);
+
+/// The file in the pipeline folder ([`super::blobs::dir`]) a preload run
+/// keeps its progress in, for the launcher: `key=value` lines
+/// ([`PreloadProgress::text`]), written whole to a `.tmp` and renamed over
+/// it, so a reader never sees half of one. The format is VictoryArch's
+/// (`version=1`), so either launcher reads it.
+const PRELOAD_PROGRESS_FILE: &str = "preload-progress.txt";
+
+/// A preload run's progress as [`PRELOAD_PROGRESS_FILE`] holds it.
+#[derive(Debug, PartialEq, Eq)]
+struct PreloadProgress {
+    /// `compiling`, `loading` (most from their blobs), `flushing` (all
+    /// made, the blob writer finishes) or `done`.
+    state: &'static str,
+    /// Made of the batch so far, and the batch's size (grows while the
+    /// title creates more).
+    made: u64,
+    of: u64,
+    /// Of those made: compiled by the driver, and created from a blob.
+    compiled: u64,
+    loaded: u64,
+    /// Blobs still to be written.
+    blobs_queued: u64,
+    elapsed_ms: u64,
+}
+
+impl PreloadProgress {
+    fn now(state: &'static str, made: u64, of: u64, compiled: u64, loaded: u64) -> Self {
+        let elapsed = PROGRESS_BEGAN.get().map_or(Duration::ZERO, Instant::elapsed);
+        PreloadProgress {
+            state,
+            made,
+            of,
+            compiled,
+            loaded,
+            blobs_queued: super::blobs::queued_writes(),
+            elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    fn text(&self) -> String {
+        format!(
+            "version=1\nstate={}\nmade={}\nof={}\ncompiled={}\nloaded={}\nblobs_queued={}\nelapsed_ms={}\n",
+            self.state, self.made, self.of, self.compiled, self.loaded, self.blobs_queued, self.elapsed_ms
+        )
+    }
+}
+
+/// Writes `p` to [`PRELOAD_PROGRESS_FILE`]; a failed write is told once.
+fn write_preload_progress(p: &PreloadProgress) {
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    let Some(dir) = super::blobs::dir() else { return };
+    let path = dir.join(PRELOAD_PROGRESS_FILE);
+    let tmp = dir.join(format!("{PRELOAD_PROGRESS_FILE}.tmp"));
+    if let Err(e) = std::fs::write(&tmp, p.text()).and_then(|()| std::fs::rename(&tmp, &path))
+        && !TOLD.swap(true, Ordering::Relaxed)
+    {
+        tracing::warn!(error = %e, path = %path.display(), "pipelines: preload progress not written");
+    }
 }
 
 fn listed() {
@@ -1007,6 +1157,20 @@ static HOLD: AtomicBool = AtomicBool::new(false);
 /// are made beside the title.
 pub fn holding_input() -> bool {
     HOLD.load(Ordering::Relaxed)
+}
+
+/// The hold's batch as [`progress`] last counted it: made, of.
+static HELD_BATCH: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// While the title is held: the pipelines made of those queued (the splash's bar).
+pub(crate) fn hold_progress() -> Option<(u64, u64)> {
+    HOLD.load(Ordering::Relaxed).then(|| (HELD_BATCH[0].load(Ordering::Relaxed), HELD_BATCH[1].load(Ordering::Relaxed)))
+}
+
+/// `NOCX_PIPELINE_BAR=1`: the progress bar also shows for batches made in play.
+fn bar_in_play() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("NOCX_PIPELINE_BAR").is_ok_and(|v| v.trim() == "1"))
 }
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
@@ -1116,15 +1280,26 @@ fn progress() {
     let spawned = std::thread::Builder::new().name("nocx-pipelines-progress".into()).spawn(|| {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
+        let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
+        let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
         let mut shown: Option<(u64, u64)> = None;
         let mut stuck = (FINISHED.load(Ordering::Relaxed), Instant::now());
+        let _ = PROGRESS_BEGAN.set(Instant::now());
+        let mut progress_written: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_millis(250));
             let waiting = WAITING.load(Ordering::Relaxed);
             let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
             let of = made + waiting;
+            let compiled = super::blobs::MADE.load(Ordering::Relaxed).saturating_sub(batch_made_from);
+            let loaded = super::blobs::LOADED.load(Ordering::Relaxed).saturating_sub(batch_loaded_from);
             let hold = HOLD.load(Ordering::Relaxed);
+            if preload_ongoing() && progress_written.is_none_or(|t| t.elapsed() >= PRELOAD_PROGRESS_EVERY) {
+                progress_written = Some(Instant::now());
+                let state = if loaded > 0 && loaded >= compiled { "loading" } else { "compiling" };
+                write_preload_progress(&PreloadProgress::now(state, made, of, compiled, loaded));
+            }
             // Stuck on a last few the driver takes minutes over: the hold ends after 60 s without one finished.
             let finished_now = FINISHED.load(Ordering::Relaxed);
             if finished_now != stuck.0 {
@@ -1132,15 +1307,19 @@ fn progress() {
             } else if hold && waiting > 0 && LISTED_QUEUED.load(Ordering::Relaxed) && stuck.1.elapsed() > Duration::from_secs(60) {
                 HOLD.store(false, Ordering::Relaxed);
                 tracing::warn!(left = waiting, "pipelines: none finished for 60 s; the title gets its input, the last few are made later");
+                hold_over(made, compiled, loaded);
             }
             if waiting == 0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     HOLD.store(false, Ordering::Relaxed);
                     tracing::info!(made, "pipelines: every queued one is made, the title gets its input");
+                    hold_over(made, compiled, loaded);
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
+                    batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
+                    batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
                     if shown.take().is_some() {
                         crate::overlay::hide_top();
                     }
@@ -1149,9 +1328,15 @@ fn progress() {
             } else {
                 empty_since = None;
             }
-            if (hold || of >= SHOWN_FROM) && shown != Some((made, of)) {
+            HELD_BATCH[0].store(made, Ordering::Relaxed);
+            HELD_BATCH[1].store(of, Ordering::Relaxed);
+            // While held, the splash draws the bar under its logo; in play, batches are made without one.
+            let wanted = if hold { !crate::splash::showing() } else { of >= SHOWN_FROM && bar_in_play() };
+            if wanted && shown != Some((made, of)) {
                 shown = Some((made, of));
                 crate::overlay::show_at_top(progress_panel(made, of));
+            } else if !wanted && shown.take().is_some() {
+                crate::overlay::hide_top();
             }
         }
     });
@@ -1231,6 +1416,10 @@ fn run_with_frame_budget(
         crate::copystat::C::PipelineWaitUs,
         started.elapsed().as_micros() as u64,
     );
+    // The wait itself, not what was waited for: the whole `f(left)` is time
+    // this thread did not spend on the frame's other work. This is the part a
+    // hitch is most often made of.
+    crate::hitch::add(crate::hitch::Part::PipelineWait, started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
 }
 
 fn wait(p: &Pending, frame: u64) {
@@ -1357,7 +1546,11 @@ fn next() -> Arc<Pending> {
 /// translation on the same threads, 2.06 times): 8 / 1.24 = 6.5 and
 /// 24 / 2.06 = 11.7 compiles' worth at once. Offline, 32 threads made the
 /// 83,579 listed pipelines anew in 253 s.
-fn worker_count() -> usize {
+///
+/// More while the title is held at its menu ([`held_workers_for`]) and in
+/// a preload run ([`preloading`]): the second count, of which those past
+/// the first leave when the hold ends (after VictoryArch VA-1.1.4).
+fn worker_count() -> (usize, usize) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let default_workers = if logical <= 12 {
         (logical / 2).clamp(2, 6)
@@ -1375,8 +1568,41 @@ fn worker_count() -> usize {
         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)).unwrap_or(default_workers),
         None => default_workers,
     };
-    tracing::info!(workers, "host pipeline workers: started");
-    workers
+    let while_held = if env_val.is_some() { workers } else { held_workers_for(logical, total_ram_gib(), workers) };
+    tracing::info!(workers, while_held, logical, "host pipeline workers: started");
+    (workers, while_held)
+}
+
+/// Installed physical memory in GiB (rounded down), `None` if not known.
+fn total_ram_gib() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: a plain struct of integers, its size set as the call wants.
+    let mut mem = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..unsafe { std::mem::zeroed() } };
+    // SAFETY: `dwLength` holds the struct's size.
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ullTotalPhys > 0).then_some(mem.ullTotalPhys >> 30)
+}
+
+/// How many workers make pipelines while the title is held at its menu or
+/// in a preload run: one for each logical processor, up to 24 and to what
+/// the PC's memory lets (a driver compile takes 400-600 MB; VictoryArch
+/// measured 12 workers at 11.5 GB on a 32 GB PC), never fewer than `steady`.
+fn held_workers_for(logical: usize, ram_gib: Option<u64>, steady: usize) -> usize {
+    // (A PC sold with n GiB reports a little under it: 31 for 32.)
+    let memory_cap = match ram_gib {
+        Some(gb) if gb <= 16 => 4,
+        Some(gb) if gb <= 24 => 6,
+        Some(gb) if gb <= 32 => 12,
+        Some(gb) if gb <= 64 => 16,
+        Some(_) => 24,
+        None => 8,
+    };
+    logical.clamp(2, 24).min(memory_cap).max(steady)
+}
+
+/// Whether workers are raised: while the title is held at its menu, or the
+/// whole of a preload run's hold.
+fn held_now() -> bool {
+    holding_input() || preload_ongoing()
 }
 
 /// Starts the workers ([`worker_count`]) on first use.
@@ -1384,18 +1610,35 @@ fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
-        let workers = worker_count();
-        for i in 0..workers {
+        let (steady, while_held) = worker_count();
+        for i in 0..while_held {
             let spawned = std::thread::Builder::new()
                 .name(format!("nocx-pipelines-{i}"))
-                .spawn(|| {
-                    // Below the title's own threads (loading, recording).
-                    // SAFETY: a plain call on our own thread.
-                    unsafe {
-                        use windows::Win32::System::Threading::*;
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-                    }
+                .spawn(move || {
+                    let mut raised: Option<u8> = None;
                     loop {
+                        // Those only the hold has leave once it is over.
+                        if i >= steady && !held_now() {
+                            WORKERS.fetch_sub(1, Ordering::Relaxed);
+                            return;
+                        }
+                        // Below the title's own threads (loading, recording),
+                        // except while it is held at its menu (below normal)
+                        // or in a preload run, where nobody plays (normal).
+                        let raise = if preload_ongoing() { 2 } else { u8::from(holding_input()) };
+                        if raised != Some(raise) {
+                            raised = Some(raise);
+                            // SAFETY: a plain call on our own thread.
+                            unsafe {
+                                use windows::Win32::System::Threading::*;
+                                let priority = match raise {
+                                    2 => THREAD_PRIORITY_NORMAL,
+                                    1 => THREAD_PRIORITY_BELOW_NORMAL,
+                                    _ => THREAD_PRIORITY_LOWEST,
+                                };
+                                let _ = SetThreadPriority(GetCurrentThread(), priority);
+                            }
+                        }
                         let asked = Instant::now();
                         let p = next();
                         let began = Instant::now();
@@ -1487,9 +1730,58 @@ fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
     is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
 }
 
+/// The draw a player's card hung at in a story mission's dive (two players' crash logs stopped at it); with it
+/// left out the dive played to its end. Left out on any AMD card by default. (Ported from upstream, GPL-3.0-or-later.)
+const AMD_DIVE: &str = "d36148c34da53e8c";
+
+/// The programs `NOCX_AMD_LEAVE_OUT` leaves out on an AMD card: unset or `default`, [`AMD_DIVE`]; `off` (or `0`,
+/// `none`), none; else a list of `default` and 16-digit hashes. A list without `default` replaces it.
+///
+/// Only the dive draw is ported. Upstream also leaves out two RX 9000 mesh programs
+/// (`06a8af4c912176a2`, `4cc64e0e379e2541`): those are workarounds for AMD's Windows driver compiler and the
+/// equivalent list is turned off under Wine, where RADV does not need it.
+fn amd_leave_out_list(value: Option<&str>) -> Vec<String> {
+    let value = value.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("default");
+    if matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "none") {
+        return Vec::new();
+    }
+    let mut list: Vec<String> = Vec::new();
+    for token in value.split(',').map(|t| t.trim().to_ascii_lowercase()) {
+        let adds: Vec<String> = match token.as_str() {
+            "default" => vec![AMD_DIVE.to_owned()],
+            h if h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()) => vec![token.clone()],
+            _ => continue,
+        };
+        for add in adds {
+            if !list.contains(&add) {
+                list.push(add);
+            }
+        }
+    }
+    list
+}
+
+/// [`amd_leave_out_list`] for this host: none on a card that is not AMD's.
+fn amd_leave_out() -> &'static [String] {
+    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    HASHES.get_or_init(|| {
+        if !crate::host::host().is_some_and(|h| h.is_amd()) {
+            return Vec::new();
+        }
+        let list = amd_leave_out_list(std::env::var("NOCX_AMD_LEAVE_OUT").ok().as_deref());
+        if !list.is_empty() {
+            tracing::info!(programs = ?list, "pipelines: AMD driver crash workarounds: these programs are left out (NOCX_AMD_LEAVE_OUT=off draws them)");
+        }
+        list
+    })
+}
+
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in NOCX_LEAVE_OUT");
+    }
+    if shaders.iter().any(|s| amd_leave_out().iter().any(|h| s.hash.eq_ignore_ascii_case(h))) {
+        return Some("AMD driver crash workaround (NOCX_AMD_LEAVE_OUT=off draws it)");
     }
     if amd_glass_left_out(shaders) {
         return Some("AMD amdxc64 breakable-glass prepass crash workaround (NOCX_AMD_GLASS_PREPASS=1 keeps it)");
@@ -1511,5 +1803,49 @@ mod tests {
         assert_eq!(parse_wait_budget(Some("invalid")), None);
         assert_eq!(parse_wait_budget(Some("8")), Some(Duration::from_millis(8)));
         assert_eq!(parse_wait_budget(Some(" 12 ")), Some(Duration::from_millis(12)));
+    }
+
+    #[test]
+    fn the_default_amd_list_is_the_dive_draw_alone() {
+        assert_eq!(amd_leave_out_list(None), vec![AMD_DIVE.to_owned()]);
+        assert_eq!(amd_leave_out_list(Some("")), vec![AMD_DIVE.to_owned()]);
+        assert_eq!(amd_leave_out_list(Some("default")), vec![AMD_DIVE.to_owned()]);
+        assert_eq!(amd_leave_out_list(Some(" DEFAULT ")), vec![AMD_DIVE.to_owned()]);
+    }
+
+    #[test]
+    fn the_amd_list_can_be_turned_off() {
+        for off in ["off", "0", "none", "OFF", " off "] {
+            assert_eq!(amd_leave_out_list(Some(off)), Vec::<String>::new(), "{off}");
+        }
+    }
+
+    #[test]
+    fn a_named_amd_list_replaces_the_default_and_can_keep_it() {
+        let own = "0123456789abcdef".to_owned();
+        assert_eq!(amd_leave_out_list(Some(&own)), vec![own.clone()]);
+        // `default` alongside a hash keeps both, in order, without repeating.
+        assert_eq!(amd_leave_out_list(Some("default,0123456789abcdef")), vec![AMD_DIVE.to_owned(), own]);
+        assert_eq!(amd_leave_out_list(Some("default,default")), vec![AMD_DIVE.to_owned()]);
+    }
+
+    #[test]
+    fn the_amd_list_ignores_what_is_not_a_hash() {
+        // A 16-digit non-hex token and a short one are both dropped.
+        assert_eq!(amd_leave_out_list(Some("zzzzzzzzzzzzzzzz")), Vec::<String>::new());
+        assert_eq!(amd_leave_out_list(Some("abc")), Vec::<String>::new());
+        // Unknown tokens do not turn the default back on.
+        assert_eq!(amd_leave_out_list(Some("abc,0123456789abcdef")), vec!["0123456789abcdef".to_owned()]);
+    }
+
+    /// The RX 9000 mesh programs are deliberately NOT in our default: they are
+    /// workarounds for AMD's Windows driver compiler, and under Wine RADV does
+    /// not need them.
+    #[test]
+    fn the_rx9000_mesh_programs_are_not_in_our_default() {
+        let list = amd_leave_out_list(None);
+        assert!(!list.iter().any(|h| h == "06a8af4c912176a2"));
+        assert!(!list.iter().any(|h| h == "4cc64e0e379e2541"));
+        assert_eq!(list.len(), 1);
     }
 }

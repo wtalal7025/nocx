@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Nocx
+Name=Dragon
 GenericName=Game launcher
 Comment=Pre-launch settings for the compatibility layer
 Exec=%h/.local/bin/nocx-launcher

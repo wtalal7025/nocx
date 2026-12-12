@@ -23,6 +23,7 @@ use nocx_formats::gfx::{
 
 #[cfg(windows)]
 mod font;
+mod gamefont;
 #[cfg(windows)]
 pub mod hook;
 mod playstation;
@@ -34,9 +35,26 @@ pub enum Style {
     KeyCaps,
     /// A PlayStation pad's symbols, in the title's own button frames.
     PlayStation,
+    /// No pictures: the prompts keep their words.
+    Hidden,
+    /// Key caps, and beside them a copy of each icon with its gamepad
+    /// picture (the title's, or PlayStation symbols), for the icon swap to
+    /// pick from by the device in use ([`pad_picture`]).
+    Live { playstation: bool },
 }
 
 impl Style {
+    /// What the icons become, for the log.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::KeyCaps => "key caps",
+            Self::PlayStation => "PlayStation symbols",
+            Self::Hidden => "no pictures",
+            Self::Live { playstation: false } => "key caps or Xbox pictures, by the device in use",
+            Self::Live { playstation: true } => "key caps or PlayStation symbols, by the device in use",
+        }
+    }
+
     /// `movie` redrawn in this style, its lettering from `glyph`.
     #[cfg_attr(
         not(any(windows, test)),
@@ -50,6 +68,16 @@ impl Style {
         match self {
             Self::KeyCaps => key_caps(movie, glyph),
             Self::PlayStation => playstation::playstation(movie, glyph),
+            Self::Hidden => hidden(movie),
+            Self::Live { playstation } => {
+                let pad = if playstation { playstation::playstation(movie, glyph)? } else { movie.to_vec() };
+                let (copied, numbers) = with_pad_copies(&pad)?;
+                let drawn = key_caps(&copied, glyph)?;
+                if let Ok(mut held) = PAD_COPIES.write() {
+                    *held = numbers;
+                }
+                Ok(drawn)
+            }
         }
     }
 }
@@ -191,13 +219,13 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         0x05 => "M4",
         0x06 => "M5",
         VK_BACK => "\u{232B}",
-        VK_TAB => "Tab",
+        VK_TAB => "TAB",
         VK_RETURN => "\u{21B5}",
-        0x10 | 0xA0 | 0xA1 => "Shift",
-        0x11 | 0xA2 | 0xA3 => "Ctrl",
-        0x12 | 0xA4 | 0xA5 => "Alt",
-        VK_ESCAPE => "Esc",
-        0x20 => "Space",
+        0x10 | 0xA0 | 0xA1 => "SHIFT",
+        0x11 | 0xA2 | 0xA3 => "CTRL",
+        0x12 | 0xA4 | 0xA5 => "ALT",
+        VK_ESCAPE => "ESC",
+        0x20 => "SPACE",
         VK_LEFT => "\u{2190}",
         VK_UP => "\u{2191}",
         VK_RIGHT => "\u{2192}",
@@ -476,6 +504,8 @@ pub(crate) enum Refusal {
 struct Icons<'a> {
     movie: Movie<'a>,
     icons: Vec<(u32, Vec<u16>)>,
+    /// Each known icon's sprite, by number, whether it may be drawn anew or not.
+    sprites: Vec<(u32, u16)>,
 }
 
 /// Reads `movie` as the icon movie.
@@ -507,6 +537,8 @@ fn read_icons(movie: &[u8]) -> Result<Icons<'_>, Refusal> {
     let sprites = movie.sprites().ok_or(Refusal::Unreadable)?;
     let timeline = movie.timeline().ok_or(Refusal::Unreadable)?;
     let uses = uses(&sprites, &timeline).ok_or(Refusal::Unreadable)?;
+    let mut by_number: Vec<(u32, u16)> = wanted.iter().map(|(&sprite, &number)| (number, sprite)).collect();
+    by_number.sort_unstable();
     let mut icons: Vec<(u32, Vec<u16>)> = sprites
         .iter()
         .filter_map(|sprite| Some((wanted.remove(&sprite.id)?, still_shapes(sprite)?)))
@@ -520,7 +552,64 @@ fn read_icons(movie: &[u8]) -> Result<Icons<'_>, Refusal> {
             .iter()
             .all(|shape| uses.get(shape) == Some(&1) && definitions.get(shape) == Some(&1))
     });
-    Ok(Icons { movie, icons })
+    Ok(Icons { movie, icons, sprites: by_number })
+}
+
+/// The number an icon's copy with its gamepad picture is exported under:
+/// the title's number plus this ([`Style::Live`]), as PengVIn's RICO numbers
+/// its controller originals.
+pub const PAD_PICTURE_BASE: u32 = 200;
+
+/// The icons that have a copy with their gamepad picture, once the icon
+/// movie has been redrawn live ([`Style::Live`]); none before.
+static PAD_COPIES: std::sync::RwLock<Vec<u32>> = std::sync::RwLock::new(Vec::new());
+
+/// The number of the copy of icon `number` with its gamepad picture, when
+/// the served icon movie has one.
+pub fn pad_picture(number: u32) -> Option<u32> {
+    PAD_COPIES
+        .read()
+        .ok()?
+        .binary_search(&number)
+        .is_ok()
+        .then_some(PAD_PICTURE_BASE + number)
+}
+
+/// `movie` with a copy of each known icon, as it is now, exported as icon
+/// `PAD_PICTURE_BASE` plus its number; and those numbers.
+fn with_pad_copies(movie: &[u8]) -> Result<(Vec<u8>, Vec<u32>), Refusal> {
+    let Icons { movie, sprites, .. } = read_icons(movie)?;
+    let classes = movie.classes().ok_or(Refusal::Unreadable)?;
+    // The class name of a known icon up to its number (`...input_icons.Main_Button_`).
+    let prefix = classes
+        .iter()
+        .find_map(|(_, name)| {
+            icon_number(name).filter(|&n| controls(n).is_some())?;
+            let name = std::str::from_utf8(name).ok()?;
+            Some(name[..=name.rfind('_')?].to_owned())
+        })
+        .ok_or(Refusal::NotIconMovie)?;
+    let copies: Vec<gfx::SpriteCopy> = sprites
+        .iter()
+        .map(|&(number, sprite)| gfx::SpriteCopy { sprite, class: format!("{prefix}{}", PAD_PICTURE_BASE + number) })
+        .collect();
+    let numbers = sprites.iter().map(|&(number, _)| number).collect();
+    Ok((movie.with_copies(&copies).ok_or(Refusal::Unreadable)?, numbers))
+}
+
+/// `movie` with every known icon drawn as nothing: the prompts keep their
+/// words and lose their pictures.
+pub(crate) fn hidden(movie: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let Icons { movie, icons, .. } = read_icons(movie)?;
+    let bodies: Vec<ShapeBody> = icons
+        .iter()
+        .flat_map(|(_, shapes)| shapes)
+        .map(|&shape| gfx::shape(shape, BLACK, &[]).ok_or(Refusal::Unreadable))
+        .collect::<Result<_, _>>()?;
+    if bodies.is_empty() {
+        return Err(Refusal::NothingDrawn);
+    }
+    movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
 }
 
 /// `movie` with each known icon drawn as a key cap, labelled with `glyph`'s
@@ -533,7 +622,7 @@ pub(crate) fn key_caps(
     movie: &[u8],
     glyph: &dyn Fn(char) -> Option<Glyph>,
 ) -> Result<Vec<u8>, Refusal> {
-    let Icons { movie, icons } = read_icons(movie)?;
+    let Icons { movie, icons, .. } = read_icons(movie)?;
     // The font is asked for each character once.
     let mut asked = HashSet::new();
     let mut glyphs: HashMap<char, Glyph> = HashMap::new();
@@ -549,6 +638,8 @@ pub(crate) fn key_caps(
             glyphs.insert(character, found);
         }
     }
+    let narrow: HashMap<char, Glyph> =
+        asked.iter().filter_map(|&character| Some((character, gamefont::narrow(character)?))).collect();
     let mut bodies: Vec<ShapeBody> = Vec::new();
     for (number, shapes) in &icons {
         // The back shape becomes the cap, the next one the label, and any
@@ -559,7 +650,14 @@ pub(crate) fn key_caps(
         let Some(keys) = controls(*number).and_then(input_labels) else {
             continue;
         };
-        let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
+        // Words in the narrow cut, as the title sets its own; single keys
+        // in the bold one.
+        let word = keys.iter().any(|key| key.chars().count() >= 3);
+        let Some(label) = word
+            .then(|| label(&keys, &narrow))
+            .flatten()
+            .or_else(|| label(&keys, &glyphs))
+            .and_then(|label| gfx::shape(*front, BLACK, &label))
         else {
             continue;
         };
@@ -596,6 +694,7 @@ pub(crate) mod fixtures {
     pub(crate) const DEFINE_SPRITE: u16 = 39;
     pub(crate) const PLACE_OBJECT_3: u16 = 70;
     pub(crate) const SYMBOL_CLASS: u16 = 76;
+    pub(crate) const DO_ABC: u16 = 82;
 
     /// The first sprite id the fixtures give.
     pub(crate) const FIRST_SPRITE: u16 = 60_000;
@@ -651,6 +750,7 @@ pub(crate) mod fixtures {
             table.extend(name.bytes());
             table.push(0);
         }
+        bytes.extend(tag(DO_ABC, &[1, 0, 0, 0, b'x', 0]));
         bytes.extend(tag(SYMBOL_CLASS, &table));
         bytes.extend(tag(END, &[]));
         let len = u32::try_from(bytes.len()).unwrap().to_le_bytes();
@@ -871,6 +971,65 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(others(&redrawn), others(&original));
+    }
+
+    #[test]
+    fn hidden_icons_draw_nothing_and_keep_the_rest() {
+        let mut icons = known_icons();
+        icons.push((3, vec![1, 2]));
+        let original = icon_movie(&icons);
+
+        let hidden = super::hidden(&original).unwrap();
+
+        for (id, body) in shape_bodies(&hidden) {
+            if id < 100 {
+                assert_eq!(body, picture(id), "{id}");
+            } else {
+                assert_eq!(&body[2..], &[0x08, 0x00, 1, 0, 0, 0, 0, 0xFF, 0, 0x10, 0x00], "{id} is empty");
+            }
+        }
+    }
+
+    #[test]
+    fn live_icons_are_key_caps_with_a_copy_of_each_gamepad_picture() {
+        let mut parts = parts(&known_icons());
+        for (_, name) in &mut parts.classes {
+            *name = format!("ui.input_icons.Main_Button_{}", &name["icon_".len()..]);
+        }
+        let original = parts.movie();
+
+        let live = super::Style::Live { playstation: false }.redraw(&original, &square).unwrap();
+
+        let movie = nocx_formats::gfx::Movie::parse(&live).unwrap();
+        let classes = movie.classes().unwrap();
+        let sprites = movie.sprites().unwrap();
+        let placed = |sprite: u16| -> Vec<u16> {
+            let s = sprites.iter().find(|s| s.id == sprite).unwrap();
+            s.placements
+                .iter()
+                .map(|p| match p.change {
+                    nocx_formats::gfx::Change::Place(id) => id,
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        let bodies: HashMap<u16, &[u8]> = shape_bodies(&live).into_iter().collect();
+        for &(number, ref shapes) in &known_icons() {
+            let class = |n: u32| format!("ui.input_icons.Main_Button_{n}");
+            let (own, _) = classes.iter().find(|(_, name)| *name == class(number).as_bytes()).unwrap();
+            let (copy, _) = classes
+                .iter()
+                .find(|(_, name)| *name == class(super::PAD_PICTURE_BASE + number).as_bytes())
+                .unwrap_or_else(|| panic!("no copy of {number}"));
+            assert_eq!(placed(*own), *shapes, "the icon keeps its sprite");
+            assert_eq!(fill(bodies[&shapes[0]]), CAP_FILL_STYLE, "{number} is a key cap");
+            let copied = placed(*copy);
+            assert_eq!(copied.len(), shapes.len());
+            for id in copied {
+                assert_eq!(&bodies[&id][2..], &picture(0)[2..], "{number}'s copy shows the gamepad picture");
+            }
+            assert_eq!(super::pad_picture(number), Some(super::PAD_PICTURE_BASE + number));
+        }
     }
 
     #[test]
@@ -1104,8 +1263,8 @@ mod tests {
 
         key_caps(&icon_movie(&known_icons()), &counting).unwrap();
 
-        // Arrows 4, letters 16, "Esc" and "Tab" 5 more, Enter and Backspace 2.
-        assert_eq!(asked.get(), 27);
+        // Arrows 4, letters 16, "ESC" and "TAB" 2 more (S, B), Enter and Backspace 2.
+        assert_eq!(asked.get(), 24);
     }
 
     #[test]
@@ -1113,7 +1272,7 @@ mod tests {
         for control in ICONS.iter().flat_map(|(_, controls)| controls.iter()) {
             assert!(key_label(fallback_key(*control)).is_some(), "{control:?}");
         }
-        assert_eq!(key_label(0x1B), Some("Esc"));
+        assert_eq!(key_label(0x1B), Some("ESC"));
         assert_eq!(key_label(b'Q'), Some("Q"));
         assert_eq!(key_label(0x70), None);
     }
@@ -1127,9 +1286,9 @@ mod tests {
             (PadControl::X, vec![0x20]),
             (PadControl::Y, vec![b'5']),
         ];
-        assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(vec!["Shift"]));
+        assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(vec!["SHIFT"]));
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightTrigger]), Some(vec!["LMB"]));
-        assert_eq!(labels_for(Some(&bound), &[PadControl::X, PadControl::Y]), Some(vec!["Space", "5"]));
+        assert_eq!(labels_for(Some(&bound), &[PadControl::X, PadControl::Y]), Some(vec!["SPACE", "5"]));
         // Not bound (the right stick is the mouse): the gamepad picture stays.
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightStickUp]), None);
         // Without bindings, the stand-in pad's keys.
@@ -1187,7 +1346,7 @@ mod tests {
 
     #[test]
     fn two_keys_of_four_characters_stay_in_one_row() {
-        let contours = label(&["Esc", "\u{21B5}"], &squares("Esc\u{21B5}")).unwrap();
+        let contours = label(&["ESC", "\u{21B5}"], &squares("ESC\u{21B5}")).unwrap();
 
         assert_eq!(contours.len(), 4);
         assert!(

@@ -105,15 +105,17 @@ struct Pool {
     heaps: Vec<Option<Heap>>,
     /// Said once: no more heaps of this kind can be made.
     refused: bool,
+    /// The one empty spare heap and the timestamp (`now_ms`) when its final piece was returned.
+    spare: Option<(usize, u64)>,
 }
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
 static POOLS: Mutex<[Pool; 4]> = Mutex::new([
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
+    Pool { heaps: Vec::new(), refused: false, spare: None },
+    Pool { heaps: Vec::new(), refused: false, spare: None },
+    Pool { heaps: Vec::new(), refused: false, spare: None },
+    Pool { heaps: Vec::new(), refused: false, spare: None },
 ]);
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
@@ -160,6 +162,12 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
                 h.free.insert(at + len, n - len);
             }
             h.free_bytes -= len;
+            // A piece taken from the spare heap leaves it no longer empty, so
+            // it is no longer the spare: the next heap to empty takes the slot
+            // and its timeout starts again.
+            if pool.spare.is_some_and(|(slot, _)| slot == i) {
+                pool.spare = None;
+            }
             return Some((h.heap.clone(), i, at));
         }
         if pool.refused {
@@ -196,6 +204,11 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     };
     crate::made::at("heap of placed buffers", HEAP);
     crate::hostmem::heap_of_pieces(kind.place(), HEAP);
+    crate::residency::set_heap(
+        device,
+        &heap,
+        if kind == Kind::Card { crate::residency::Priority::Critical } else { crate::residency::Priority::Low },
+    );
     crate::host::name(&heap, || "a heap of placed buffers".into());
     let mut free = BTreeMap::new();
     if HEAP > len {
@@ -244,19 +257,112 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
             len += n;
         }
         h.free.insert(at, len);
-        let other_empty = || pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty));
-        if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && other_empty() {
+        if !h.empty() {
+            return;
+        }
+        // Empty: kept as this kind's one spare, stamped with the time its
+        // final piece came back ([`release_idle`] lets it go once the age
+        // passes the timeout), or released at once if the slot is taken.
+        if pool.spare.is_some() {
             pool.heaps[heap].take()
         } else {
+            pool.spare = Some((heap, crate::host::now_ms()));
             None
         }
     };
     // Dropped outside the lock: the host's release of the heap.
     if let Some(h) = released {
-        let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
-        crate::hostmem::heap_of_pieces_gone(place, HEAP);
-        COUNT[3].fetch_add(1, Ordering::Relaxed);
-        drop(h);
+        release(kind, h);
+    }
+}
+
+/// Releases every empty heap across all buffer pools instead of keeping one
+/// spare per kind (`NOCX_OVERBUDGET_RECLAIM`, the card over its budget).
+/// From upstream 12.09.3 (itself from a GPL-3.0-or-later fork).
+pub(crate) fn trim_empty() -> (usize, u64) {
+    let mut released = Vec::new();
+    {
+        let mut pools = pools();
+        for (kind, pool) in pools.iter_mut().enumerate() {
+            for (i, slot) in pool.heaps.iter_mut().enumerate() {
+                if slot.as_ref().is_some_and(Heap::empty)
+                    && let Some(h) = slot.take()
+                {
+                    if pool.spare.is_some_and(|(s, _)| s == i) {
+                        pool.spare = None;
+                    }
+                    released.push((kind, h));
+                }
+            }
+        }
+    }
+    let count = released.len();
+    for (kind, h) in released {
+        release(kind, h);
+    }
+    (count, count as u64 * HEAP)
+}
+
+fn release(kind: usize, heap: Heap) {
+    let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
+    crate::hostmem::heap_of_pieces_gone(place, HEAP);
+    COUNT[3].fetch_add(1, Ordering::Relaxed);
+    drop(heap);
+}
+
+static IDLE_RELEASES: AtomicU64 = AtomicU64::new(0);
+
+/// Empty spare heaps let go by [`release_idle`] once their idle age passed the timeout.
+pub(crate) fn idle_releases() -> u64 {
+    IDLE_RELEASES.load(Ordering::Relaxed)
+}
+
+/// Fast non-blocking check called from the submission sweep.
+/// If `POOLS` is busy, returns `true` so the background worker checks on its own thread.
+pub(crate) fn may_have_spare() -> bool {
+    POOLS.try_lock().map_or(true, |pools| pools.iter().any(|pool| pool.spare.is_some()))
+}
+
+/// How long an empty `Card` spare heap is kept: it is the card's own memory,
+/// reclaimed only when the card's use is past the layer's target, so there is
+/// no hurry.
+const NORMAL_SPARE_MS: u64 = 60_000;
+
+/// The idle timeout for RAM-backed spare heaps (`Upload`, `ReadBack`, `Shared`),
+/// scaled down by how little system RAM is free ([`crate::host::ram_idle_ms`]).
+/// With the memory saver on the whole ladder is shorter.
+pub(crate) fn ram_spare_ms(available: Option<u64>) -> u64 {
+    let timeouts = if crate::memory_saver::enabled() {
+        [20_000, 5_000, 2_000]
+    } else {
+        [NORMAL_SPARE_MS, 10_000, 2_000]
+    };
+    crate::host::ram_idle_ms(available, timeouts)
+}
+
+/// Releases empty spare heaps whose idle age exceeds their timeout.
+/// RAM-backed heaps scale against available system RAM; `Card` keeps the 60 s
+/// timeout. Called from the background pipeline-blobs worker thread.
+pub(crate) fn release_idle(now: u64, available: Option<u64>) {
+    let ram_ms = ram_spare_ms(available);
+    let released = {
+        let mut pools = pools();
+        std::array::from_fn::<_, 4, _>(|kind| {
+            let pool = &mut pools[kind];
+            let (index, since) = pool.spare?;
+            let timeout = if kind == Kind::Card as usize { NORMAL_SPARE_MS } else { ram_ms };
+            if now.saturating_sub(since) < timeout {
+                return None;
+            }
+            pool.spare = None;
+            pool.heaps[index].take()
+        })
+    };
+    for (kind, heap) in released.into_iter().enumerate() {
+        if let Some(heap) = heap {
+            release(kind, heap);
+            IDLE_RELEASES.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -458,4 +564,112 @@ pub(crate) fn counts() -> [u64; 5] {
         heaps,
         COUNT[3].load(Ordering::Relaxed),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory_saver;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    /// The ladder `ram_spare_ms` passes, without touching the process-wide
+    /// memory-saver state (which other tests in the same binary may have set).
+    fn ladder(saver: bool) -> [u64; 3] {
+        if saver { [20_000, 5_000, 2_000] } else { [NORMAL_SPARE_MS, 10_000, 2_000] }
+    }
+
+    #[test]
+    fn ram_ladder_follows_free_ram_and_never_exceeds_the_card_rung() {
+        for saver in [false, true] {
+            let l = ladder(saver);
+            // Plenty free: the top rung, still at or under the card's 60 s.
+            assert_eq!(crate::host::ram_idle_ms(Some(16 * GIB), l), l[0]);
+            assert!(l[0] <= NORMAL_SPARE_MS);
+            // 2..4 GiB free: the middle rung. 2 GiB is the boundary: not `high`.
+            assert_eq!(crate::host::ram_idle_ms(Some(3 * GIB), l), l[1]);
+            assert_eq!(crate::host::ram_idle_ms(Some(2 * GIB), l), l[1]);
+            // Under 2 GiB free: the shortest rung.
+            assert_eq!(crate::host::ram_idle_ms(Some(2 * GIB - 1), l), l[2]);
+            // Unreadable RAM is not treated as low: the top rung.
+            assert_eq!(crate::host::ram_idle_ms(None, l), l[0]);
+        }
+    }
+
+    #[test]
+    fn memory_saver_shortens_every_rung_but_the_shortest() {
+        let off = ladder(false);
+        let on = ladder(true);
+        assert!(on[0] < off[0], "top rung must shrink under the saver");
+        assert!(on[1] < off[1], "middle rung must shrink under the saver");
+        assert_eq!(on[2], off[2], "the floor is the same either way");
+        assert_eq!(off[0], NORMAL_SPARE_MS);
+    }
+
+    /// The real `ram_spare_ms`, run against the process-wide memory-saver
+    /// state rather than the test-local ladder: `NOCX_MEMORY_SAVER` must reach
+    /// the timeout the shipped code computes. Runs in its own process so the
+    /// environment is read once, as it is in a real run.
+    #[test]
+    fn the_env_reaches_the_timeout_the_real_path_computes() {
+        const PLENTY: u64 = 16 * GIB;
+        let env = std::env::var("NOCX_MEMORY_SAVER").ok();
+        let saver = memory_saver::enabled();
+        let top = ram_spare_ms(Some(PLENTY));
+        match memory_saver::parse_env_for_test(env.as_deref()) {
+            Some(true) => {
+                assert!(saver, "NOCX_MEMORY_SAVER=1 must turn the saver on");
+                assert_eq!(top, 20_000);
+            }
+            Some(false) => {
+                assert!(!saver, "NOCX_MEMORY_SAVER=0 must turn the saver off");
+                assert_eq!(top, NORMAL_SPARE_MS);
+            }
+            None => {
+                // No override: the installed RAM decides.
+                assert_eq!(saver, memory_saver::automatic());
+                assert_eq!(top, if saver { 20_000 } else { NORMAL_SPARE_MS });
+            }
+        }
+        // Whatever the policy, the shortest rung is reached on a starved box.
+        assert_eq!(ram_spare_ms(Some(GIB)), 2_000);
+    }
+
+    /// The timeout `release_idle` gives a pool, without running it: a card
+    /// spare waits out the full minute whatever the RAM says, a RAM-backed
+    /// one does not.
+    fn timeout_for(kind: usize, ram_ms: u64) -> u64 {
+        if kind == Kind::Card as usize { NORMAL_SPARE_MS } else { ram_ms }
+    }
+
+    #[test]
+    fn card_spare_always_gets_the_full_minute() {
+        for ram_ms in [2_000, 5_000, 10_000, 20_000, 60_000] {
+            assert_eq!(timeout_for(Kind::Card as usize, ram_ms), NORMAL_SPARE_MS);
+        }
+        // The three RAM-backed kinds take the RAM ladder instead.
+        for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared] {
+            assert_eq!(timeout_for(kind as usize, 2_000), 2_000);
+        }
+    }
+
+    /// The age test `release_idle` applies, checked at each side of the edge.
+    fn expired(now: u64, since: u64, timeout: u64) -> bool {
+        now.saturating_sub(since) >= timeout
+    }
+
+    #[test]
+    fn a_spare_is_kept_until_its_age_reaches_the_timeout() {
+        // One millisecond short of the timeout: still held.
+        assert!(!expired(9_999, 0, 10_000));
+        // Exactly at it, and past it: let go.
+        assert!(expired(10_000, 0, 10_000));
+        assert!(expired(60_001, 0, 60_000));
+        // A card spare sits through a short RAM ladder.
+        assert!(!expired(30_000, 0, NORMAL_SPARE_MS));
+        assert!(expired(60_000, 0, NORMAL_SPARE_MS));
+        // `since` ahead of `now` (a clock that stepped back) must not wrap
+        // into a huge age and release the heap at once.
+        assert!(!expired(1_000, 50_000, 2_000));
+    }
 }

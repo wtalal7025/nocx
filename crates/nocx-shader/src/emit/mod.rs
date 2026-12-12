@@ -174,6 +174,66 @@ pub fn loop_report() -> bool {
     })
 }
 
+/// Whether this process runs under Wine (ntdll exports `wine_get_version`), as the upstream GPU module's
+/// `host::on_wine` tells: the default of the translator switches measured on Windows only.
+fn on_wine() -> bool {
+    static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WINE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+            // SAFETY: plain lookups in ntdll, always loaded.
+            unsafe {
+                let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+                !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    })
+}
+
+/// A translator switch that is on by default on Windows and off under Wine (vkd3d-proton):
+/// `1` turns it on, `0` off, anything else (or unset) leaves the default.
+fn windows_switch(name: &str) -> bool {
+    match std::env::var(name).ok().as_deref().map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => !on_wine(),
+    }
+}
+
+/// `NOCX_LOOP_EXIT`: a loop whose back edge is a block of its own (a latch reached from one
+/// branch whose other side leaves the loop) meets its iteration limit ([`loop_limit`]) in that
+/// branch and leaves through the loop's own exit, as a loop whose branch goes straight back
+/// already does, instead of returning from the program at the latch. That return inside each
+/// loop made AMD's compiler keep the values of the whole program live through its loops
+/// (CS_Gather_Classified_19: 256 VGPRs and spills, 144 without). A lane stopped by the limit
+/// then goes on after the loop (a pixel lane is no longer discarded there). On by default on
+/// Windows (measured on an RX 7900 XT), off under Wine (never measured under vkd3d-proton);
+/// `0` / `1` say otherwise. Part of the translation: the shader cache keys on it
+/// ([`crate::SWITCHES`], and its value as this host takes it). Ported from cool_fox 6becc5fc2.
+pub fn loop_exit() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // Opt-in: with it players saw 5-11 s frames (a lane stopped at the iteration limit runs on).
+    *ON.get_or_init(|| std::env::var("NOCX_LOOP_EXIT").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// `NOCX_JOIN_EDGES`: empty edge blocks are left out of the module
+/// ([`bitcode::Module::skip_empty_edges`]), so that a loop whose exits all lead to one join
+/// has one exit block, as DXC's code has, not one empty block per exit, which the AMD
+/// compiler joined behind per-lane flags (CS 8cb27ccf 144 -> 72 VGPRs, 57724872 96 -> 45).
+/// Exact: no instruction moves. On by default on Windows (measured on an RX 7900 XT), off
+/// under Wine (never measured under vkd3d-proton); `0` / `1` say otherwise. Part of the
+/// translation: the shader cache keys on it ([`crate::SWITCHES`], and its value as this host
+/// takes it). Ported from cool_fox 1e316adbe.
+pub fn join_edges() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| windows_switch("NOCX_JOIN_EDGES"))
+}
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a
@@ -188,12 +248,195 @@ pub fn loop_report() -> bool {
 ///   which half has a lane (where every lane has one).
 ///   64 one read for one place of a buffer the program cannot change,
 ///   over the blocks above it.
+/// - with the passes, bits that are not passes, each off unless given:
+///   [`OPT_NATIVE_F16`] (128), [`OPT_PLAIN_LEGACY_MUL`] (256),
+///   [`OPT_SCRUBBED_LEGACY_MUL`] (512), [`OPT_MINMAX_CONST`] (1024),
+///   [`OPT_PLAIN_MINMAX`] (2048), [`OPT_MINMAX_EQUAL`] (4096),
+///   [`OPT_MED3_CONST`] (262144), [`OPT_NATIVE_FRACT`] (524288). `0xff`: every
+///   pass and native 16-bit
+///   rounding.
 ///
 /// Part of the translation: the shader cache keys on it (`nocx-gpu`'s
-/// does).
+/// does), so a run with an extra bit keeps translations of its own.
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("NOCX_SHADER_OPT").ok().as_deref()))
+    let asked = *PASSES.get_or_init(|| parse_shader_opt(std::env::var("NOCX_SHADER_OPT").ok().as_deref()));
+    // A host device without native 16-bit operations: the rounding on the bits.
+    let asked = if HOST_NATIVE_16BIT.load(std::sync::atomic::Ordering::Relaxed) == NO {
+        asked & !OPT_NATIVE_F16
+    } else {
+        asked
+    };
+    // Only AMD's compiler is known to make Frc a fract that never reaches 1.0.
+    if lower::host_is_amd() { asked } else { asked & !OPT_NATIVE_FRACT }
+}
+
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]): the console's 16-bit float results
+/// rounded to nearest even by the host's own conversion, `fptrunc` to a native
+/// 16-bit `half` (shader model 6.2 16-bit types, `D3D12_OPTIONS4`
+/// `Native16BitShaderOpsSupported`), in place of the rounding on the bits
+/// (`lower` `f16_bits`, some 40 integer instructions a result). The same bits
+/// for every value but a NaN's payload (a NaN either way): the conversion
+/// rounds to nearest even, keeps 16-bit denormals (native 16-bit types never
+/// flush them), and an f32 denormal rounds to a zero of its sign either way.
+/// Rounding toward zero stays on the bits: `fptrunc` has no rounding mode.
+/// Only where the host device runs native 16-bit operations
+/// ([`set_host_native_16bit`]); else the bit is dropped from [`shader_opt`].
+pub const OPT_NATIVE_F16: u32 = 128;
+
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]), for measuring, not exact: the
+/// console's legacy multiply (`v_mul_legacy_f32`, `0 × anything = 0`) as the
+/// plain product (`0 × inf` is NaN then), without the compares and select of
+/// its exact form, to tell what that form costs the card.
+pub const OPT_PLAIN_LEGACY_MUL: u32 = 256;
+
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]): the console's legacy multiply
+/// (`0 × anything = 0`) as the plain product where that is not a NaN, else +0
+/// (an ordered compare of the product with itself and a select, in place of a
+/// compare of each source with zero, their or and a select). The legacy rule
+/// for every source without a NaN: a product with a zero source is a NaN only
+/// where the other is an infinity, and that is +0 here as there; a nonzero
+/// product, an infinity among them, is the plain one. Differs where a source is
+/// a NaN and the other is not zero (a NaN there, +0 here: a NaN is never made
+/// where the console has none), and in the sign of a zero product (-0 here
+/// where a zero source and a negative other make one; +0 there).
+/// [`OPT_PLAIN_LEGACY_MUL`] goes first where both are given.
+pub const OPT_SCRUBBED_LEGACY_MUL: u32 = 512;
+
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]), exact: the console's float
+/// maximum and minimum (`v_max_f32` and kin, where -0 orders below +0) as the
+/// plain FMax/FMin, without the test for two zeros, where one source is a
+/// constant that is not a zero: two zeros of different signs never meet there,
+/// and FMax/FMin give the same as the console for every other pair (a NaN
+/// source gives the other source on both).
+pub const OPT_MINMAX_CONST: u32 = 1024;
+
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]), for measuring, not exact: every
+/// float maximum and minimum as the plain FMax/FMin. Differs only in the sign
+/// of a zero result where the sources are +0 and -0 (either here).
+pub const OPT_PLAIN_MINMAX: u32 = 2048;
+
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]), exact: the console's float
+/// maximum and minimum with the two-zeros test asked of the sources as floats
+/// (`a == b`) instead of on their bits. Where they are equal, the result is
+/// their bits joined (and for a maximum, or for a minimum), which is the value
+/// itself, or of +0 and -0 the console's pick (+0 for a maximum, -0 for a
+/// minimum); elsewhere FMax/FMin, which no zero pair reaches. A NaN is equal to
+/// nothing, so it takes FMax/FMin as before. Two operations fewer than the test
+/// on the bits. Where the host's compare flushes f32 denormals, a denormal
+/// equal to a zero gives the zero of the console's pick as read by any float
+/// operation (the bits test left that to FMax/FMin's choice).
+pub const OPT_MINMAX_EQUAL: u32 = 4096;
+
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]), with [`OPT_NATIVE_F16`]: an
+/// f16's bits widened to f32 (`legacyF16ToF32`) as a native `half` extended
+/// (`fpext`). Every half is exact in f32 either way; the host's compiler sees
+/// the 16-bit value and may do 16-bit arithmetic where the f32 result is
+/// narrowed again and the f32 operation on halves rounds the same.
+pub const OPT_F16_WIDEN: u32 = 32768;
+
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]), with [`OPT_NATIVE_F16`]: the
+/// native `fptrunc` made to round to nearest even on every host. D3D lets a
+/// host's f32 -> f16 conversion round toward zero, and AMD's does (its
+/// compiler sets the 16-bit rounding to zero for `fptrunc`): one half-ulp off
+/// the console's rounding in about half the results. Here the magnitude is
+/// converted by the host, then raised one step where the rest is over half
+/// the step to the next half, or exactly half and the half is odd. Right for
+/// a conversion toward zero and one to nearest even (which never needs the
+/// step); a half denormal's step is the smallest half; the largest finite
+/// half's next is 65536 (an overflow to nearest is infinity); an infinity or
+/// a NaN takes no step (their rest is a NaN).
+pub const OPT_F16_RNE: u32 = 131072;
+
+/// Whether native 16-bit rounding is corrected to nearest even
+/// ([`OPT_F16_RNE`]).
+pub(crate) fn f16_rne() -> bool {
+    shader_opt() & OPT_F16_RNE != 0
+}
+
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]), with [`OPT_NATIVE_F16`]: the
+/// console's f16 add, subtract and multiply (`v_add_f16`, `v_sub_f16`,
+/// `v_subrev_f16`, `v_mul_f16`) as native `half` operations where MODE rounds
+/// 16-bit results to nearest even and the instruction has no output modifier
+/// or clamp. Exact: an f32 has more than twice an f16's precision plus two
+/// bits, so the f32 operation on two halves rounded once to f16 (the
+/// translation without this bit) is the f16 operation rounded once; f16
+/// denormals are kept by both (native 16-bit types never flush them), and no
+/// f32 result of two halves is an f32 denormal. abs/neg source modifiers act on
+/// the sign bit, as the console's do.
+pub const OPT_F16_OPS: u32 = 65536;
+
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]): the console's median of three
+/// (`v_med3_f32`) where two of its sources are constants in order (neither a
+/// NaN, not equal) as FMax with the lower one, then FMin with the higher,
+/// without the NaN tests and select of its general form: a NaN source gives the
+/// lower constant there as on the console (the host's maximum skips the NaN).
+/// Differs only in the sign of a zero result where a constant is a zero and the
+/// other source a zero of the other sign. From MiniXS 2.1.1 `LARP_RDNA_FLOAT`
+/// (`wizard369op/wizardslop` `6218545`, GPL-3.0-or-later).
+pub const OPT_MED3_CONST: u32 = 262_144;
+
+/// A bit of `NOCX_SHADER_OPT` ([`shader_opt`]), on an AMD host only: the
+/// console's 32-bit fract (`v_fract_f32`) as the host's Frc alone, without the
+/// clamp below 1.0. The host's compiler makes Frc the same `v_fract_f32`, which
+/// never reaches 1.0; other hosts' may, so the bit is dropped off AMD. The
+/// 16-bit fract keeps its clamp. From MiniXS 2.1.1 `LARP_RDNA_FLOAT`.
+pub const OPT_NATIVE_FRACT: u32 = 524_288;
+
+/// Whether f16 add, subtract and multiply are native `half` operations
+/// ([`OPT_F16_OPS`]).
+pub(crate) fn f16_ops() -> bool {
+    shader_opt() & (OPT_F16_OPS | OPT_NATIVE_F16) == OPT_F16_OPS | OPT_NATIVE_F16
+}
+
+thread_local! {
+    /// Maxima and minima made in [`OPT_MINMAX_EQUAL`]'s form on this thread since
+    /// [`take_minmax_equal_made`] last read them.
+    static MINMAX_EQUAL_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The maxima and minima translations on this thread made in [`OPT_MINMAX_EQUAL`]'s
+/// form since the last call: the host names the programs that have them where the
+/// card fails (`nocx-gpu`'s `minmax_watch`).
+pub fn take_minmax_equal_made() -> u32 {
+    MINMAX_EQUAL_MADE.with(|made| made.replace(0))
+}
+
+/// One maximum or minimum made in [`OPT_MINMAX_EQUAL`]'s form ([`take_minmax_equal_made`]).
+pub(crate) fn count_minmax_equal() {
+    MINMAX_EQUAL_MADE.with(|made| made.set(made.get().saturating_add(1)));
+}
+
+/// The bits of `NOCX_SHADER_OPT` that are not passes.
+const OPT_EXTRA: u32 =
+    OPT_NATIVE_F16
+        | OPT_PLAIN_LEGACY_MUL
+        | OPT_SCRUBBED_LEGACY_MUL
+        | OPT_MINMAX_CONST
+        | OPT_PLAIN_MINMAX
+        | OPT_MINMAX_EQUAL
+        | OPT_F16_WIDEN
+        | OPT_F16_RNE
+        | OPT_F16_OPS
+        | OPT_MED3_CONST
+        | OPT_NATIVE_FRACT;
+
+/// Whether the host device runs native 16-bit operations: not told (the
+/// offline translator: taken as yes), yes, no.
+static HOST_NATIVE_16BIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const NO: u8 = 2;
+
+/// Tells the translator whether the host device runs native 16-bit
+/// operations (`D3D12_OPTIONS4` `Native16BitShaderOpsSupported`), before the
+/// first translation ([`OPT_NATIVE_F16`]).
+pub fn set_host_native_16bit(on: bool) {
+    HOST_NATIVE_16BIT.store(if on { 1 } else { NO }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether 16-bit float results are rounded by the host's conversion
+/// ([`OPT_NATIVE_F16`]).
+pub(crate) fn native_f16() -> bool {
+    shader_opt() & OPT_NATIVE_F16 != 0
 }
 
 /// `NOCX_SHADER_OPT`'s value; every pass when it is unset or
@@ -205,7 +448,7 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
             Some(hex) => u32::from_str_radix(hex, 16).ok(),
             None => v.parse().ok(),
         });
-    parsed.map_or(bitcode::opt::ALL, |n| n & bitcode::opt::ALL)
+    parsed.map_or(bitcode::opt::ALL, |n| n & (bitcode::opt::ALL | OPT_EXTRA))
 }
 
 /// `NOCX_SHADER_LOOP_LIMIT`'s value; the default when it is unset,

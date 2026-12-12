@@ -10,6 +10,9 @@
 //! ```text
 //! <when> <what>
 //! <when>: <seconds>s since the process started | f<frame> (frames begun)
+//!         | w<seconds> since the world loaded (the first second at 2000
+//!         draws/frame or more), so a route starts with the city whatever
+//!         the picker and loading took
 //! <what>: press <button> [<ms>]   down, held <ms> (150), up
 //!         down <button> | up <button>
 //!         stick <l|r> <x> <y>     -1 to 1, up positive; held until the
@@ -21,6 +24,11 @@
 //! RIGHT_SHOULDER, LEFT_STICK, RIGHT_STICK (any case). Each step happens
 //! once, at the first poll at or after its moment; steps due at the same
 //! poll happen in file order. A bad line refuses the whole script.
+//!
+//! `NOCX_INPUT_RECORD=<path>` writes host pad slot 0 as such a script, once
+//! the world has loaded, with `w` times: a route played once by hand can be
+//! replayed by `NOCX_INPUT_SCRIPT`. Sticks and triggers are kept to steps of
+//! 0.05, a stick at most every 50 ms.
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -53,6 +61,8 @@ const PRESS: Duration = Duration::from_millis(150);
 enum When {
     Seconds(Duration),
     Frame(u64),
+    /// Since the world loaded.
+    World(Duration),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,22 +101,29 @@ impl fmt::Display for What {
     }
 }
 
+fn seconds(text: &str) -> Option<Duration> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|s| *s >= 0.0)
+        .and_then(|s| Duration::try_from_secs_f64(s).ok())
+}
+
 fn when(word: &str) -> Result<When, String> {
     if let Some(frame) = word.strip_prefix('f') {
         frame
             .parse()
             .map(When::Frame)
             .map_err(|_| format!("bad frame `{word}`"))
-    } else if let Some(seconds) = word.strip_suffix('s') {
-        seconds
-            .parse::<f64>()
-            .ok()
-            .filter(|s| *s >= 0.0)
-            .and_then(|s| Duration::try_from_secs_f64(s).ok())
+    } else if let Some(after) = word.strip_prefix('w') {
+        seconds(after)
+            .map(When::World)
+            .ok_or_else(|| format!("bad time `{word}`"))
+    } else if let Some(text) = word.strip_suffix('s') {
+        seconds(text)
             .map(When::Seconds)
             .ok_or_else(|| format!("bad time `{word}`"))
     } else {
-        Err(format!("`{word}` is no time (`<seconds>s` or `f<frame>`)"))
+        Err(format!("`{word}` is no time (`<seconds>s`, `f<frame>` or `w<seconds>`)"))
     }
 }
 
@@ -198,9 +215,11 @@ impl Scripted {
         }
         let elapsed = now.saturating_duration_since(self.started);
         let frame = nocx_gpu::frame::current();
+        let world = nocx_gpu::frame::world_loaded().map(|t| now.saturating_duration_since(t));
         let due = |s: &Step| match s.when {
             When::Seconds(at) => elapsed >= at,
             When::Frame(at) => frame >= at,
+            When::World(at) => world.is_some_and(|w| w >= at),
         };
         let (due, left): (Vec<Step>, Vec<Step>) =
             std::mem::take(&mut self.pending).into_iter().partition(due);
@@ -259,6 +278,115 @@ impl Source for Scripted {
     }
 }
 
+/// Writes host pad slot 0 as a script with `w` times (`NOCX_INPUT_RECORD`).
+struct Recorder {
+    host: Box<dyn Source>,
+    file: std::fs::File,
+    /// What the script written so far leaves the pad at.
+    buttons: u32,
+    sticks: [(f32, f32); 2],
+    triggers: [f32; 2],
+    /// When each stick was last written.
+    stick_at: [Option<Instant>; 2],
+}
+
+/// Steps of 0.05; under 0.08 off centre is the rest (stick drift).
+fn quantized(v: f32) -> f32 {
+    if v.abs() < 0.08 {
+        0.0
+    } else {
+        ((v * 20.0).round() / 20.0).clamp(-1.0, 1.0)
+    }
+}
+
+const STICK_EVERY: Duration = Duration::from_millis(50);
+
+impl Recorder {
+    fn write(&mut self, at: Duration, what: What) {
+        use std::io::Write;
+        let line = format!("w{:.2} {what}\n", at.as_secs_f64());
+        if let Err(e) = self.file.write_all(line.as_bytes()) {
+            tracing::warn!(%e, "input record: a step was not written");
+        }
+    }
+
+    fn note(&mut self, pad: &PadState) {
+        let Some(world) = nocx_gpu::frame::world_loaded() else {
+            return;
+        };
+        let now = Instant::now();
+        let at = now.saturating_duration_since(world);
+        let changed = pad.buttons ^ self.buttons;
+        for &(_, bit) in &BUTTONS {
+            if changed & bit != 0 {
+                let what = if pad.buttons & bit != 0 { What::Down(bit) } else { What::Up(bit) };
+                self.write(at, what);
+            }
+        }
+        self.buttons = pad.buttons;
+        let sticks = [(pad.left_x, pad.left_y), (pad.right_x, pad.right_y)];
+        for (s, (x, y)) in sticks.into_iter().enumerate() {
+            let q = (quantized(x), quantized(y));
+            let due = self.stick_at[s].is_none_or(|t| now.duration_since(t) >= STICK_EVERY);
+            if q != self.sticks[s] && due {
+                self.write(at, What::Stick(s, q.0, q.1));
+                self.sticks[s] = q;
+                self.stick_at[s] = Some(now);
+            }
+        }
+        for (s, v) in [pad.left_trigger, pad.right_trigger].into_iter().enumerate() {
+            let q = quantized(v).max(0.0);
+            if q != self.triggers[s] {
+                self.write(at, What::Trigger(s, q));
+                self.triggers[s] = q;
+            }
+        }
+    }
+}
+
+impl Source for Recorder {
+    fn pad(&mut self, slot: usize) -> Option<PadState> {
+        let pad = self.host.pad(slot);
+        if slot == 0 {
+            self.note(&pad.unwrap_or_default());
+        }
+        pad
+    }
+    fn keys(&mut self) -> Vec<super::KeyState> {
+        self.host.keys()
+    }
+    fn rumbler(&self) -> super::Rumbler {
+        self.host.rumbler()
+    }
+}
+
+/// The host's input, recorded when `NOCX_INPUT_RECORD` names a file.
+fn recorded(host: Box<dyn Source>) -> Box<dyn Source> {
+    let Some(path) = std::env::var_os("NOCX_INPUT_RECORD").filter(|p| !p.is_empty()) else {
+        return host;
+    };
+    let path = std::path::PathBuf::from(path);
+    match std::fs::File::create(&path) {
+        Ok(mut file) => {
+            use std::io::Write;
+            let _ = file.write_all(b"# NOCX_INPUT_RECORD: host pad slot 0, seconds since the world loaded\n");
+            tracing::info!(path = %path.display(), "input record: host pad slot 0 from when the world loads");
+            Box::new(Recorder {
+                host,
+                file,
+                buttons: 0,
+                sticks: [(0.0, 0.0); 2],
+                triggers: [0.0; 2],
+                stick_at: [None; 2],
+            })
+        }
+        Err(e) => {
+            tracing::warn!(path = %path.display(), %e, "input record: not created, nothing is recorded");
+            host
+        }
+    }
+}
+
 /// When the process was created; the script's seconds count from it.
 fn process_start() -> Instant {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -303,6 +431,7 @@ fn process_start() -> Instant {
 /// The host's input, with the script `NOCX_INPUT_SCRIPT` names played on
 /// slot 0; the host's alone when it is unset, unreadable or has a bad line.
 pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
+    let host = recorded(host);
     let Some(path) = std::env::var_os("NOCX_INPUT_SCRIPT").filter(|p| !p.is_empty()) else {
         return host;
     };

@@ -138,6 +138,12 @@ pub(crate) struct Shadow {
     /// write-combined heap's buffers), and at which generation
     /// (`crate::finals`).
     held: crate::finals::Held,
+    /// Its place in a heap shared with other copies (`crate::ownedslab`).
+    slab: Option<crate::ownedslab::Placed>,
+    /// The CPU's mapping of `buffer` when it lies in the card's memory the
+    /// CPU writes (`NOCX_REBAR_BUFOBJ`, `NOCX_REBAR_TAKEN`): its uploads are
+    /// written there at once, with no upload memory and no copy; 0 otherwise.
+    rebar: usize,
 }
 
 /// The host heap a copy's buffer is placed over, whole, and the buffers
@@ -272,6 +278,23 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
     }
     let host = host()?;
     if !host.card_ready() {
+        return None;
+    }
+    // Below the host RAM floor (`NOCX_HOST_RAM_FLOOR_MB`, default 768 MiB; ported from
+    // upstream, GPL-3.0-or-later) a new card copy is skipped so 16 GiB hosts keep headroom.
+    if !crate::host::host_ram_ok() {
+        // Said once a frame at most: without a line, a run cannot tell a
+        // copy the gate refused from one the budget refused.
+        static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let frame = crate::frame::current();
+        if SAID.swap(frame, Ordering::Relaxed) != frame {
+            tracing::debug!(
+                frame,
+                size_mb = size >> 20,
+                floor_mb = crate::host::host_ram_floor_mb(),
+                "card copy skipped: host RAM is below the floor (NOCX_HOST_RAM_FLOOR_MB)"
+            );
+        }
         return None;
     }
     // Only while the card has room by the layer's budget
@@ -1514,6 +1537,8 @@ pub(crate) fn window_use() -> [u64; 7] {
 /// again. Called before a submission starts, by the thread that submits.
 pub(crate) fn let_go_idle() {
     const IDLE_FRAMES: u64 = 4;
+    /// The ladder loose shadows have always used: 10 s / 5 s / 2 s by free RAM.
+    const SHADOW_IDLE_MS: [u64; 3] = [10_000, 5_000, 2_000];
     let gone: Vec<Arc<Shadow>> = {
         // Held from the look to the removal: `loose` hands a copy out
         // under the same lock, so none is handed out in between.
@@ -1521,7 +1546,7 @@ pub(crate) fn let_go_idle() {
         if map.is_empty() {
             return;
         }
-        let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+        let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram(), SHADOW_IDLE_MS);
         let idle: Vec<(u64, u64)> = map
             .iter()
             .filter(|(_, s)| {
@@ -1897,6 +1922,8 @@ impl Shadow {
             uploaded: None,
             readback: None,
             held: Default::default(),
+            slab: None,
+            rebar: 0,
         }
     }
 
@@ -1935,16 +1962,47 @@ impl Shadow {
     /// console, and it is not zeroed.
     fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
-        let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset, generation)| {
-            let buffer = host()?.owned_title_buffer(size, Some((&heap, offset))).filter(|buffer| crate::poolheap::hold(buffer, &heap, generation));
-            if buffer.is_none() {
-                crate::poolheap::refused();
-            }
-            buffer
-        });
+        let mut slab_place = None;
+        let taken = !window && crate::regions::in_taken(start as usize, len as usize);
+        let readback = if taken { crate::copyback::readbacks::of(start as usize, len as usize) } else { None };
+        // A taken buffer nothing reads back, in the card's memory the CPU
+        // writes (`NOCX_REBAR_TAKEN`).
+        let rebar = (taken && readback.is_none() && rebar_taken())
+            .then(|| host()?.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true))
+            .flatten();
+        let mapped = rebar.as_ref().map_or(0, |(_, p)| *p as usize);
+        let pooled = match rebar {
+            Some((buffer, _)) => Some(buffer),
+            None => if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset, generation)| {
+                let buffer = host()?.owned_title_buffer(size, Some((&heap, offset))).filter(|buffer| crate::poolheap::hold(buffer, &heap, generation));
+                if buffer.is_none() {
+                    crate::poolheap::refused();
+                }
+                buffer
+            }),
+        };
         let buffer = match pooled {
             Some(buffer) => buffer,
-            None => host()?.owned_title_buffer(size, None)?,
+            // Else placed with other copies of 1 MiB or less (`crate::ownedslab`),
+            // in a range never placed before, so still zeroed.
+            None => {
+                let mut slab = None;
+                let shared = crate::ownedslab::place(size).and_then(|(heap, offset, placed)| {
+                    let buffer = host()?
+                        .owned_title_buffer(size, Some((&heap, offset)))
+                        .filter(|buffer| crate::ownedslab::hold(buffer, &heap))?;
+                    slab = Some(placed);
+                    Some(buffer)
+                });
+                match shared {
+                    Some(buffer) => {
+                        slab_place = slab;
+                        buffer
+                    }
+                    None => crate::copyheaps::buffer(size, |heap, offset| host()?.owned_title_buffer(size, Some((heap, offset))))
+                        .or_else(|| host()?.owned_title_buffer(size, None))?,
+                }
+            }
         };
         crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}, the GPU's"));
         // SAFETY: a live buffer.
@@ -1953,7 +2011,8 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.window = window;
         shadow.owned = true;
-        shadow.taken = !window && crate::regions::in_taken(start as usize, len as usize);
+        shadow.rebar = mapped;
+        shadow.taken = taken;
         OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         OWNED_LIVE[1].fetch_add(size, Ordering::Relaxed);
         if window {
@@ -1962,8 +2021,9 @@ impl Shadow {
         if shadow.taken {
             TAKEN_LIVE[0].fetch_add(1, Ordering::Relaxed);
             TAKEN_LIVE[1].fetch_add(size, Ordering::Relaxed);
-            shadow.readback = crate::copyback::readbacks::of(start as usize, len as usize);
+            shadow.readback = readback;
         }
+        shadow.slab = slab_place;
         tracing::trace!(
             start = format_args!("{start:#x}"),
             len,
@@ -1991,9 +2051,49 @@ impl Shadow {
     /// ([`Shadow::refresh`], [`Shadow::gpu_writes`], [`Shadow::update`]);
     /// its bytes go up from title memory through the feed. Not counted with
     /// the copies of memory the GPU owns.
-    fn fed_copy(start: u64, len: u64) -> Option<Shadow> {
+    ///
+    /// With `NOCX_FEED_DIRECT=1` (`crate::heapfeed::direct_wanted`) and host
+    /// GPU upload heap support, places the fed heap buffer in a `GPU_UPLOAD`
+    /// heap and maps it once for direct CPU writes; falls back to the default
+    /// heap on any failure or when the switch is off.
+    fn fed_copy(start: u64, len: u64) -> Option<(Shadow, Option<crate::heapfeed::Mapped>)> {
+        use windows::Win32::Graphics::Direct3D12::{D3D12_HEAP_TYPE_GPU_UPLOAD, D3D12_RANGE};
         let size = len.next_multiple_of(1 << 16);
-        let (buffer, heap) = host()?.uav_buffer_in_heap(crate::hostmem::Pool::FedHeap, size)?;
+        let host = host()?;
+        let pool = crate::hostmem::Pool::FedHeap;
+        let direct = if crate::heapfeed::direct_wanted(host.gpu_upload_supported()) {
+            host.uav_buffer_in_heap_of(pool, size, D3D12_HEAP_TYPE_GPU_UPLOAD)
+                .and_then(|(buffer, heap)| {
+                    let mut at: *mut std::ffi::c_void = std::ptr::null_mut();
+                    // SAFETY: a live buffer in a CPU-mappable heap; an empty read
+                    // range states the CPU only writes and never reads back.
+                    let mapped = unsafe { buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut at)) };
+                    let made = mapped.is_ok().then(|| {
+                        let owner = buffer.clone();
+                        // SAFETY: unmaps the buffer mapped above once on drop.
+                        let unmap: Box<dyn FnOnce() + Send> = Box::new(move || unsafe { owner.Unmap(0, None) });
+                        crate::heapfeed::Mapped::new(at.cast(), size as usize, unmap)
+                    });
+                    match made.flatten() {
+                        Some(m) => Some((buffer, heap, m)),
+                        None => {
+                            tracing::warn!(
+                                "the fed graphics heap: its GPU upload buffer could not be mapped; fed through copies"
+                            );
+                            None
+                        }
+                    }
+                })
+        } else {
+            None
+        };
+        let (buffer, heap, mapped) = match direct {
+            Some((buffer, heap, m)) => (buffer, heap, Some(m)),
+            None => {
+                let (buffer, heap) = host.uav_buffer_in_heap(pool, size)?;
+                (buffer, heap, None)
+            }
+        };
         crate::host::name(&buffer, || format!("the title's graphics heap {start:#x}+{len:#x}, fed in the card's memory"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -2002,7 +2102,7 @@ impl Shadow {
         shadow.owned = true;
         shadow.fed = true;
         shadow.lines = Some(Lines { heap, bytes: size, made: Mutex::new(Vec::new()) });
-        Some(shadow)
+        Some((shadow, mapped))
     }
 
     /// Whether the copy's bytes can be had in a buffer on another element
@@ -2113,13 +2213,22 @@ impl Shadow {
     fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
-        let buffer = host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?;
+        // In the card's memory the CPU writes (`NOCX_REBAR_BUFOBJ`), else packed
+        // with other small copies where `crate::copyheaps` takes it, else on its own.
+        let rebar = rebar_bufobj().then(|| host()?.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true)).flatten();
+        let mapped = rebar.as_ref().map_or(0, |(_, p)| *p as usize);
+        let buffer = match rebar {
+            Some((buffer, _)) => buffer,
+            None => crate::copyheaps::buffer(size, |heap, offset| host()?.uav_buffer_from(heap, offset, size))
+                .or_else(|| host()?.uav_buffer(crate::hostmem::Pool::Copies, size))?,
+        };
         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
         let mut shadow = Shadow::new(buffer, std::ptr::null_mut(), gpu, start, len);
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.owned = true;
+        shadow.rebar = mapped;
         shadow.uploaded = Some(object);
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(size, Ordering::Relaxed);
@@ -3792,6 +3901,9 @@ fn first_sends(
 /// bytes, whichever threads make them. Upload memory is made with the lock
 /// let go (`crate::staging`): the submitting thread waits for this lock.
 fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
+    if shadow.rebar != 0 && rebar_upload(shadow, why) {
+        return;
+    }
     let mut made: Option<crate::staging::Made> = None;
     loop {
         let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
@@ -3814,6 +3926,77 @@ fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
                 }
             }
         }
+    }
+}
+
+/// `NOCX_REBAR_BUFOBJ=1`: buffer objects' copies lie in the card's memory
+/// the CPU writes (`GPUUploadHeapSupported`, a large BAR) and their uploads
+/// are written there at once. Off by default.
+fn rebar_bufobj() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| rebar_switch("NOCX_REBAR_BUFOBJ", "buffer objects"))
+}
+
+/// `NOCX_REBAR_TAKEN=1`: as [`rebar_bufobj`], for taken buffers nothing
+/// reads back. Off by default.
+fn rebar_taken() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| rebar_switch("NOCX_REBAR_TAKEN", "taken buffers"))
+}
+
+fn rebar_switch(name: &str, what: &str) -> bool {
+    let on = std::env::var(name).is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+    if on {
+        tracing::info!("{what}: copies in the card's memory the CPU writes, uploads written there at once ({name}=1)");
+    }
+    on
+}
+
+/// An upload written straight into `shadow`'s mapping ([`Shadow::rebar`]):
+/// no upload memory, no copy at the next submission. The write is seen by
+/// the card's work not yet run, as the console's unified memory is. False
+/// where the upload must go the usual way (a readback object's).
+fn rebar_upload(shadow: &Shadow, why: Upload) -> bool {
+    // SAFETY: a persistent mapping of the copy, `len` bytes at least, alive
+    // with the shadow.
+    let into = unsafe { std::slice::from_raw_parts_mut(shadow.rebar as *mut u8, shadow.len as usize) };
+    match &shadow.uploaded {
+        Some(object) => {
+            let why = match why {
+                Upload::First => crate::bufobj::Sent::First,
+                Upload::Written | Upload::Readback => crate::bufobj::Sent::Close,
+            };
+            // Read beside: the mapping is write-combined.
+            #[cfg(feature = "diagnostics")]
+            {
+                let mut beside = vec![0u8; shadow.len as usize];
+                if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
+                    beside.fill(0);
+                }
+                into.copy_from_slice(&beside);
+                crate::bufobj::sent(object, why, &beside);
+            }
+            #[cfg(not(feature = "diagnostics"))]
+            {
+                if !crate::host::read_title(shadow.start as *const u8, into) {
+                    into.fill(0);
+                }
+                crate::bufobj::sent(object, why, into);
+            }
+            true
+        }
+        None if shadow.readback.is_none() => {
+            if !crate::host::read_title(shadow.start as *const u8, into) {
+                into.fill(0);
+            }
+            if !matches!(why, Upload::Readback) {
+                let i = why as usize * 2;
+                OWNED_UPLOADS[i].fetch_add(1, Ordering::Relaxed);
+                OWNED_UPLOADS[i + 1].fetch_add(shadow.len, Ordering::Relaxed);
+            }
+            true
+        }
+        None => false,
     }
 }
 
@@ -4567,9 +4750,12 @@ fn fed_for(start: u64, len: u64, from: u64, to: u64) -> Option<Arc<Shadow>> {
         crate::heapfeed::beside(start, len);
         return None;
     }
-    let fed = Shadow::fed_copy(from, to - from).map(Arc::new);
+    let (fed, mapped) = match Shadow::fed_copy(from, to - from) {
+        Some((fed, mapped)) => (Some(Arc::new(fed)), mapped),
+        None => (None, None),
+    };
     if let Some(fed) = &fed
-        && crate::heapfeed::fill(fed)
+        && crate::heapfeed::fill(fed, mapped)
     {
         return Some(fed.clone());
     }

@@ -133,7 +133,7 @@ impl Figures {
 const MARGIN_LEAST: u64 = 256 << 20;
 /// The bounds of [`Figures::reserve`].
 const RESERVE_LEAST: u64 = 256 << 20;
-const RESERVE_MOST: u64 = 384 << 20;
+const RESERVE_MOST: u64 = 512 << 20;
 
 /// How long figures are held when no frame begins (a load).
 const HELD: Duration = Duration::from_millis(50);
@@ -148,6 +148,52 @@ struct Look {
 }
 
 static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0 });
+/// The card's room under the target at the last look, with the count of
+/// looks it is from, in one word ([`room`]): the count in the high 32 bits,
+/// the room in the low 32 in [`ROOM_UNIT`]s, [`NO_FIGURES`] where the system
+/// reports none. One word, so a reader never pairs one look's count with
+/// another look's room: two words, however ordered, let a reader take the
+/// count of one look and the room of the next. Before a look: count 0, no
+/// figures.
+static ROOM_LOOK: AtomicU64 = AtomicU64::new(NO_FIGURES as u64);
+/// The room's unit in [`ROOM_LOOK`]: the pager's own (it counts its use in
+/// 64 KiB). A room is rounded down to it, never up past what the look gave.
+const ROOM_UNIT: u64 = 64 << 10;
+const NO_FIGURES: u32 = u32::MAX;
+
+/// A look that gave `room` (`None`: no figures), published in `word` in one
+/// store with the next count of looks (wrapping at 32 bits; a count is only
+/// compared with another for change).
+fn publish_room(word: &AtomicU64, room: Option<u64>) {
+    let units = room.map_or(NO_FIGURES, |r| (r / ROOM_UNIT).min(u64::from(NO_FIGURES - 1)) as u32);
+    let _ = word.fetch_update(std::sync::atomic::Ordering::Release, Relaxed, |w| {
+        Some(((w >> 32).wrapping_add(1) & 0xFFFF_FFFF) << 32 | u64::from(units))
+    });
+}
+
+/// The count of looks and the room (`None`: no figures) in `word`, both of
+/// one look ([`publish_room`]).
+fn read_room(word: &AtomicU64) -> (u64, Option<u64>) {
+    let w = word.load(std::sync::atomic::Ordering::Acquire);
+    let units = w as u32;
+    (w >> 32, (units != NO_FIGURES).then(|| u64::from(units) * ROOM_UNIT))
+}
+
+/// The card's room under the target as of the last look ([`ROOM_LOOK`]),
+/// `None` where the system reports no figures, with the count of looks it
+/// is from: without a look, for a caller under a lock of the title's, which
+/// a look (this module's lock, the system's figures, the heaps' count)
+/// must not be taken under (`crate::pager`'s loan). The room is the card's
+/// free memory under the target past everything on it now, whoever's.
+pub(crate) fn room() -> (u64, Option<u64>) {
+    read_room(&ROOM_LOOK)
+}
+
+/// A look at the card that gave `room` (`None`: no figures), for tests.
+#[cfg(test)]
+pub(crate) fn set_room(room: Option<u64>) {
+    publish_room(&ROOM_LOOK, room);
+}
 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
@@ -165,6 +211,7 @@ fn look() -> (Option<Figures>, u64) {
         used,
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
+    publish_room(&ROOM_LOOK, l.figures.map(|f| f.target().saturating_sub(f.used)));
     PLACED_SINCE.store(0, Relaxed);
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);
@@ -235,18 +282,36 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
 /// memory instead of the PC's (`crate::shadow`): with it the use stays
-/// under four fifths of the budget. Copies are made as the world loads,
-/// before its textures and targets are on the card: the fifth is theirs.
+/// under nine tenths of the budget (four fifths under [`SMALL_BUDGET`]).
+/// Copies are made as the world loads, before its textures and targets are
+/// on the card: the rest is theirs.
 /// With no figures, it may. What was allowed since the frame's look is
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    let limit = f.target().min(f.budget / 10 * 9);
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= limit;
-    if may {
-        PLACED_SINCE.fetch_add(bytes, Relaxed);
-    }
-    may
+    reserve_placement(&PLACED_SINCE, f.used, place_limit(f), bytes)
+}
+
+fn place_limit(f: Figures) -> u64 {
+    let tenths = if f.budget < SMALL_BUDGET { 8 } else { 9 };
+    f.target().min(f.budget / 10 * tenths)
+}
+
+/// Under this budget (8 GB cards) placing past four fifths stalls the card
+/// for seconds. Over it, four fifths left a 16 GB card with desktop apps
+/// open (11.6 GB budget) pushing live copies into PC memory while driving.
+const SMALL_BUDGET: u64 = 9 << 30;
+
+/// Takes `bytes` of the room under `limit` past `used` and what `placed`
+/// holds, in one step: two threads that test and add apart can both take the
+/// last of it.
+fn reserve_placement(placed: &AtomicU64, used: u64, limit: u64, bytes: u64) -> bool {
+    placed
+        .fetch_update(Relaxed, Relaxed, |current| {
+            let next = current.checked_add(bytes)?;
+            (next <= limit.checked_sub(used)?).then_some(next)
+        })
+        .is_ok()
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
@@ -273,8 +338,37 @@ pub(crate) fn share_pool() -> bool {
 /// The budget under which the alias pool's host copies share memory
 /// ([`share_pool`]): as a Series S, with a host copy each, the layer held
 /// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
-/// size: a card of 10 GB has about 9.)
-const SHARE_UNDER: u64 = 10 << 30;
+/// size: a card of 10 GB has about 9.) Up to 16 GB cards: on an RX 9070 XT sharing held 650 MB less on the card and
+/// 760 MB less in RAM at the same frame rate (37.6 -> 38.4 fps, no fault).
+const SHARE_UNDER: u64 = 17 << 30;
+
+/// Whether the small host copies are packed into heaps they share
+/// (`crate::copyheaps`): on an AMD card whose budget is under
+/// [`SHARE_UNDER`] ([`packs_on`]), where a committed buffer of 64 KiB takes
+/// 256 KiB. Packing saves memory and nothing else, so other cards make each
+/// copy committed. `NOCX_PACK_COPIES=1` or `0` says it for the run, whatever
+/// the card. Ported from a fork of this layer (GPL-3.0-or-later).
+pub(crate) fn pack_copies() -> bool {
+    static ASKED: std::sync::LazyLock<Option<bool>> =
+        std::sync::LazyLock::new(|| match std::env::var("NOCX_PACK_COPIES").as_deref() {
+            Ok("1") => Some(true),
+            Ok("0") => Some(false),
+            _ => None,
+        });
+    static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    ASKED.unwrap_or_else(|| match BY_CARD.get() {
+        Some(&pack) => pack,
+        None => figures().is_some_and(|f| {
+            *BY_CARD.get_or_init(|| packs_on(crate::host::host().is_some_and(|h| h.is_amd()), f.budget))
+        }),
+    })
+}
+
+/// [`pack_copies`]' rule by the card: an AMD card's, with a budget under
+/// [`SHARE_UNDER`].
+fn packs_on(amd: bool, budget: u64) -> bool {
+    amd && budget < SHARE_UNDER
+}
 
 /// The bytes [`may_place`] allowed since the last look at the system.
 static PLACED_SINCE: AtomicU64 = AtomicU64::new(0);
@@ -352,4 +446,92 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[PLACED_SMALL],
         mb(c[PLACED_SMALL_SAVED]),
     )
+}
+
+#[cfg(test)]
+mod placement_budget_tests {
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    /// An 8 GB card places to four fifths; a larger budget places to nine
+    /// tenths. The split is by the budget the system reports, which is under
+    /// the card's size.
+    #[test]
+    fn small_cards_place_to_80_percent_large_to_90() {
+        let f8 = Figures { budget: 7 * GIB, system: 7 * GIB, used: 0 };
+        assert_eq!(f8.reserve(), (7 * GIB) / 16);
+        assert_eq!(place_limit(f8), (7 * GIB) / 10 * 8);
+
+        let f16 = Figures { budget: 15 * GIB, system: 15 * GIB, used: 0 };
+        assert_eq!(f16.reserve(), RESERVE_MOST);
+        assert_eq!(place_limit(f16), (15 * GIB) / 10 * 9);
+        // 16 GB card with ~4 GB taken by desktop apps.
+        let busy16 = Figures { budget: 11_600 << 20, system: 15 * GIB, used: 0 };
+        assert_eq!(place_limit(busy16), (11_600u64 << 20) / 10 * 9);
+
+        const _: () = {
+            assert!(16 * GIB < SHARE_UNDER);
+            assert!(17 * GIB >= SHARE_UNDER);
+        };
+    }
+
+    /// The limit is the smaller of the target and the tenths. At every
+    /// realistic budget the tenths are the smaller: `target` only drops a
+    /// sixteenth of the budget (clamped to 512 MiB) while the tenths drop a
+    /// fifth or a tenth, so the tenths bind. `target()` still matters on its
+    /// own, for the other callers.
+    #[test]
+    fn the_tenths_bind_the_limit() {
+        for g in [7u64, 8, 9, 10, 12, 15, 16, 20, 24] {
+            let f = Figures { budget: g * GIB, system: g * GIB, used: 0 };
+            let tenths = f.budget / 10 * if f.budget < SMALL_BUDGET { 8 } else { 9 };
+            assert!(tenths <= f.target(), "{g} GiB: tenths must be under the target");
+            assert_eq!(place_limit(f), tenths, "{g} GiB: the tenths bind");
+        }
+    }
+
+    /// A budget of exactly `SMALL_BUDGET` is not small: the comparison is
+    /// `budget < SMALL_BUDGET`.
+    #[test]
+    fn the_small_budget_boundary_is_exclusive() {
+        let at = Figures { budget: SMALL_BUDGET, system: SMALL_BUDGET, used: 0 };
+        assert_eq!(place_limit(at), at.target().min(at.budget / 10 * 9));
+        let under = Figures { budget: SMALL_BUDGET - 1, system: SMALL_BUDGET, used: 0 };
+        assert_eq!(place_limit(under), under.target().min(under.budget / 10 * 8));
+    }
+
+    /// Small copies are packed four to a heap on an AMD card whose budget
+    /// is under the share line, and made committed on any other card.
+    #[test]
+    fn copies_are_packed_only_on_an_amd_card_under_the_share_line() {
+        let gb = |n: u64| n << 30;
+        assert!(packs_on(true, gb(6) + (512 << 20)));
+        assert!(packs_on(true, SHARE_UNDER - 1));
+        assert!(!packs_on(true, SHARE_UNDER));
+        assert!(!packs_on(false, gb(6)));
+    }
+
+    /// Testing and adding apart let two threads both take the last of the
+    /// room; one step cannot.
+    #[test]
+    fn only_one_racing_request_can_take_the_last_bytes() {
+        let placed = AtomicU64::new(0);
+        let barrier = std::sync::Barrier::new(8);
+        let winners = std::thread::scope(|s| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        barrier.wait();
+                        reserve_placement(&placed, 16, 24, 8)
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| usize::from(w.join().unwrap())).sum::<usize>()
+        });
+        assert_eq!(winners, 1);
+        assert_eq!(placed.load(Relaxed), 8);
+        assert!(!reserve_placement(&placed, 25, 24, 0));
+        assert!(!reserve_placement(&placed, 0, u64::MAX, u64::MAX));
+    }
 }

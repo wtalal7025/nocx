@@ -15,6 +15,10 @@ NO_TAIL=0
 PRINT_ENV=0
 PROFILE="release"
 GAME_ARG=""
+CONSOLE=""
+FSR_PAYLOAD=""
+CARD_BUDGET=""
+STREAM_BUDGET=""
 PASS_ARGS=()
 
 usage() {
@@ -27,7 +31,24 @@ Options:
   --dry-run                Prepare without passing --execute to nocx.exe
   --setup                  Run linux/setup.sh before launching
   --profile <name>         Binary profile: release (default), diag, or tracy
+  --console <model>        Console model the title sees: series-x (default) or
+                           series-s. Series S reports 8 GB of card memory and
+                           draws at 1080p; use it on a card with less than the
+                           10 GB Series X reports. NOCX_CONSOLE in linux.env
+                           sets the same thing when this is not given.
   --gpu <auto|nvidia|amd>  Override GPU vendor detection
+  --fsr-payload <amd|hlx>  Which FidelityFX upscaler library the FSR folder
+                           holds: amd (bin/fsr, the default) or hlx
+                           (bin/fsr-hlx: HelixSR's HLX FSR 4 drop-in, with
+                           AMD's own kept beside it as the .amd.dll it
+                           falls back to). Overrides NOCX_FSR_PATH.
+  --card-budget <MB>       The card memory the layer goes by, in MB, where it
+                           is lower than the system's: to measure a small
+                           card on a large one (8192 for 8 GB). Passed on as
+                           `nocx run --card-budget`.
+  --stream-budget <MB>     The title's streamed-memory budget in MB, in place
+                           of the one it sets for the console it sees (lower
+                           only). Passed on as `nocx run --stream-budget`.
   --no-tail                Do not stream play.log to stdout while running
   --print-env              Print resolved environment and command, then exit
   -h, --help               Show this help message
@@ -53,12 +74,44 @@ while [[ $# -gt 0 ]]; do
       PROFILE="$2"
       shift 2
       ;;
+    --console)
+      if [[ $# -lt 2 ]]; then
+        printf 'error: --console requires an argument (series-x or series-s).\n' >&2
+        exit 1
+      fi
+      CONSOLE="$2"
+      shift 2
+      ;;
     --gpu)
       if [[ $# -lt 2 ]]; then
         printf 'error: --gpu requires auto, nvidia, or amd.\n' >&2
         exit 1
       fi
       export NOCX_LINUX_GPU="$2"
+      shift 2
+      ;;
+    --fsr-payload)
+      if [[ $# -lt 2 ]]; then
+        printf 'error: --fsr-payload requires amd or hlx.\n' >&2
+        exit 1
+      fi
+      FSR_PAYLOAD="$2"
+      shift 2
+      ;;
+    --card-budget|--stream-budget)
+      if [[ $# -lt 2 ]]; then
+        printf 'error: %s requires a number of MB.\n' "$1" >&2
+        exit 1
+      fi
+      if [[ ! "$2" =~ ^[0-9]+$ ]] || [[ "$2" -eq 0 ]]; then
+        printf 'error: %s takes a whole number of MB above zero, not "%s".\n' "$1" "$2" >&2
+        exit 1
+      fi
+      if [[ "$1" == "--card-budget" ]]; then
+        CARD_BUDGET="$2"
+      else
+        STREAM_BUDGET="$2"
+      fi
       shift 2
       ;;
     --no-tail)
@@ -100,6 +153,50 @@ case "$PROFILE" in
     exit 1
     ;;
 esac
+
+# Which FidelityFX upscaler library the FSR folder holds. `amd`: bin/fsr, AMD's
+# own. `hlx`: bin/fsr-hlx, HelixSR's HLX FSR 4 drop-in (`HLX-FSR4/
+# amd_fidelityfx_upscaler_dx12.dll`, 58,185,808 B) with AMD's own beside it as
+# `amd_fidelityfx_upscaler_dx12.amd.dll`, which HLX lists after its own and
+# falls back to when it cannot start. Same loader, same five exports, so
+# nocx-gpu::ffx needs no change: only the folder differs.
+#
+# WHY A FOLDER AND NOT AN OVERWRITE: the two libraries are the A/B of the
+# frame-rate measurement, and a run that overwrote bin/fsr could not be
+# compared against one that did not. Neither folder is read unless it is
+# named, so an absent bin/fsr-hlx costs nothing.
+FSR_DIR_NAME="fsr"
+case "${FSR_PAYLOAD,,}" in
+  "") ;;
+  amd) FSR_DIR_NAME="fsr" ;;
+  hlx) FSR_DIR_NAME="fsr-hlx" ;;
+  *)
+    printf 'error: invalid --fsr-payload "%s" (expected amd or hlx).\n' "$FSR_PAYLOAD" >&2
+    exit 1
+    ;;
+esac
+
+# `--console` names the clap value; NOCX_CONSOLE carries the launcher's own
+# spelling (`series_s`). Both are accepted so neither has to know the other's.
+CONSOLE="${CONSOLE:-${NOCX_CONSOLE:-}}"
+if [[ -n "$CONSOLE" ]]; then
+  case "${CONSOLE,,}" in
+    series-x|series_x) CONSOLE="series-x" ;;
+    series-s|series_s) CONSOLE="series-s" ;;
+    *)
+      printf 'error: invalid console "%s" (expected series-x or series-s).\n' "$CONSOLE" >&2
+      exit 1
+      ;;
+  esac
+  # Already passed through `--`: passing it twice makes clap reject the run.
+  for arg in "${PASS_ARGS[@]}"; do
+    if [[ "$arg" == "--console" || "$arg" == --console=* ]]; then
+      printf 'warning: --console given twice; using "%s".\n' "$CONSOLE" >&2
+      CONSOLE=""
+      break
+    fi
+  done
+fi
 
 if [[ "$RUN_SETUP" -eq 1 && "$PRINT_ENV" -eq 0 ]]; then
   "$SCRIPT_DIR/setup.sh"
@@ -144,6 +241,8 @@ if [[ ! -f "$NOCX_EXE" && -f "$REPO_ROOT/bin/nocx.exe" ]]; then
   # Release package layout: prebuilt binary beside the linux/ folder.
   NOCX_EXE="$REPO_ROOT/bin/nocx.exe"
 fi
+# Another build of nocx.exe (a diagnostics one in its own target folder) without replacing this one.
+[[ -n "${NOCX_EXE_PATH:-}" ]] && NOCX_EXE="$NOCX_EXE_PATH"
 if [[ ! -f "$NOCX_EXE" ]]; then
   printf 'error: nocx.exe not found at %s\n' "$NOCX_EXE" >&2
   printf 'Build it first with: %s/build.sh%s, or use a release package (bin/nocx.exe).\n' "$SCRIPT_DIR" "$([[ "$PROFILE" == "release" ]] || printf ' --%s' "$PROFILE")" >&2
@@ -165,7 +264,11 @@ elif ! nocx_has_native_d3dcompiler; then
 fi
 
 if [[ -n "${NOCX_RESOLUTION:-}" ]]; then
-  printf 'warning: NOCX_RESOLUTION=%s is set; Xbox Series X builds allocate a fixed 64 MiB 4K backbuffer arena and can assert on lower resolutions.\n' "$NOCX_RESOLUTION" >&2
+  if [[ "$CONSOLE" == "series-s" ]]; then
+    printf 'note: NOCX_RESOLUTION=%s is set; a Series S run draws at 1080p by default.\n' "$NOCX_RESOLUTION" >&2
+  else
+    printf 'warning: NOCX_RESOLUTION=%s is set; Xbox Series X builds allocate a fixed 64 MiB 4K backbuffer arena and can assert on lower resolutions.\n' "$NOCX_RESOLUTION" >&2
+  fi
 fi
 
 GPU_VENDOR="$(nocx_detect_gpu)"
@@ -257,7 +360,7 @@ fi
 # upscaling silently fell back to whatever the title does on its own. Resolve
 # them from bin/ the same way shader-replace is, only when the user has not
 # chosen a folder. An explicit value in linux.env still wins.
-for payload in xess fsr; do
+for payload in xess; do
   var="NOCX_${payload^^}_PATH"
   dir="$REPO_ROOT/bin/$payload"
   if [[ -z "${!var:-}" && -d "$dir" ]]; then
@@ -265,6 +368,24 @@ for payload in xess fsr; do
     printf -v "$var" '%s' "$(nocx_to_wine_path "$dir")"
   fi
 done
+
+# FSR separately: `--fsr-payload` names the folder, so it has to win over a
+# NOCX_FSR_PATH left in linux.env (that env file points at the Larp AMD
+# folder, which has no HLX library in it).
+_fs_r_dir="$REPO_ROOT/bin/$FSR_DIR_NAME"
+if [[ -n "$FSR_PAYLOAD" ]]; then
+  if [[ ! -d "$_fs_r_dir" ]]; then
+    printf 'error: --fsr-payload %s names %s, which is not there.\n' "$FSR_PAYLOAD" "$_fs_r_dir" >&2
+    printf '       Deploy HelixSR 3.4.1 HLX-FSR4/amd_fidelityfx_upscaler_dx12.dll into it first.\n' >&2
+    exit 1
+  fi
+  export NOCX_FSR_PATH
+  NOCX_FSR_PATH="$(nocx_to_wine_path "$_fs_r_dir")"
+  echo "[run.sh] FSR payload: $FSR_DIR_NAME ($_fs_r_dir)"
+elif [[ -z "${NOCX_FSR_PATH:-}" && -d "$_fs_r_dir" ]]; then
+  export NOCX_FSR_PATH
+  NOCX_FSR_PATH="$(nocx_to_wine_path "$_fs_r_dir")"
+fi
 
 export NOCX_FRAME_RATE="${NOCX_FRAME_RATE:-60}"
 # Leave NOCX_PRELOAD_THREADS unset unless the user chose one so nocx's
@@ -335,6 +456,36 @@ RUN_ARGS=("run" "$GAME_EXE_WIN")
 if [[ "$DRY_RUN" -eq 0 ]]; then
   RUN_ARGS+=("--execute")
 fi
+# Series S with no resolution of its own draws at 1080p. The title's display
+# size comes from NOCX_RESOLUTION and defaults to 4K whatever the console
+# model is, so without this a Series S run would still report a 4K display
+# and cost what Series X costs. An explicit NOCX_RESOLUTION still wins.
+if [[ "$CONSOLE" == "series-s" && -z "${NOCX_RESOLUTION:-}" ]]; then
+  export NOCX_RESOLUTION="1920x1080"
+fi
+if [[ -n "$CONSOLE" ]]; then
+  RUN_ARGS+=("--console" "$CONSOLE")
+fi
+# The two budgets are nocx's own `--card-budget` / `--stream-budget` (apps/nocx
+# src/main.rs). Not passed twice: a copy already in PASS_ARGS wins, as with
+# --console, so clap does not reject the run.
+for pair in "--card-budget:$CARD_BUDGET" "--stream-budget:$STREAM_BUDGET"; do
+  name="${pair%%:*}"
+  value="${pair#*:}"
+  [[ -n "$value" ]] || continue
+  already=0
+  for arg in "${PASS_ARGS[@]}"; do
+    if [[ "$arg" == "$name" || "$arg" == "$name="* ]]; then
+      already=1
+      break
+    fi
+  done
+  if [[ "$already" -eq 1 ]]; then
+    printf 'warning: %s given twice; using the one after --.\n' "$name" >&2
+  else
+    RUN_ARGS+=("$name" "$value")
+  fi
+done
 RUN_ARGS+=("${PASS_ARGS[@]}")
 
 if [[ "$PRINT_ENV" -eq 1 ]]; then
@@ -347,6 +498,8 @@ NOCX_LINUX_CACHE:             $NOCX_LINUX_CACHE
 PRESSURE_VESSEL_FILESYSTEMS_RW=${PRESSURE_VESSEL_FILESYSTEMS_RW:-}
 NOCX_CACHE_DIR:               $NOCX_CACHE_DIR
 NOCX_DATA_DIR:                $NOCX_DATA_DIR
+NOCX_CONSOLE:                 ${CONSOLE:-series-x (the default)}
+NOCX_RESOLUTION:              ${NOCX_RESOLUTION:-}
 NOCX_SHADER_REPLACE:          ${NOCX_SHADER_REPLACE:-}
 NOCX_DLSS_PATH:               ${NOCX_DLSS_PATH:-}
 NOCX_UPSCALER:                ${NOCX_UPSCALER:-}
@@ -358,6 +511,10 @@ NOCX_DISPLAY_MODE:            ${NOCX_DISPLAY_MODE:-}
 NOCX_PRELOAD_THREADS:         ${NOCX_PRELOAD_THREADS:-}
 NOCX_XESS_PATH:               ${NOCX_XESS_PATH:-}
 NOCX_FSR_PATH:                ${NOCX_FSR_PATH:-}
+NOCX_FSR_PAYLOAD:             ${FSR_PAYLOAD:-amd (the default, bin/fsr)}
+card budget (--card-budget):  ${CARD_BUDGET:-(not set: the system)}
+stream budget:                ${STREAM_BUDGET:-(not set: the console)}
+nocx arguments:               ${RUN_ARGS[*]}
 NOCX_DSTORAGE_WORKERS:        $NOCX_DSTORAGE_WORKERS
 NOCX_EXE_WIN:                 $NOCX_EXE_WIN
 GAME_EXE_WIN:                 $GAME_EXE_WIN

@@ -152,57 +152,50 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
-    // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
-    // and PC Keyboard key-cap prompts:
-    //   NOCX_PROMPTS=auto (default): PlayStation prompts if a DualSense/DS4 pad is connected
-    //   NOCX_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
-    //   NOCX_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
-    //   NOCX_PROMPTS=xbox: keep stock Xbox prompts
+    // Button prompts (`NOCX_PROMPTS`, else `Prompts =` in bindings.ini):
+    //   auto (default): with Mouse & keyboard on, key caps or the pad's pictures by the device used last,
+    //     switched live; with it off, the pad's pictures
+    //   keyboard: key caps
+    //   controller: the pad's pictures (PlayStation symbols with a DualSense/DS4 connected, else the title's Xbox ones)
+    //   off: no pictures
     {
-        let prompts_env = std::env::var("NOCX_PROMPTS").ok();
-        let env_lc = prompts_env.as_deref().map(|s| s.trim().to_ascii_lowercase());
-        let style = match env_lc.as_deref() {
-            Some("xbox") => None,
-            Some("playstation" | "ps" | "dualsense") => Some(nocx_game::prompts::Style::PlayStation),
-            Some("keys" | "keycaps" | "keyboard" | "kb") => Some(nocx_game::prompts::Style::KeyCaps),
-            // No `NOCX_PROMPTS`, so the player's own `bindings.ini` decides. Its
-            // `Prompts = auto|keyboard|xbox` setting was written but never read:
-            // `want_key_prompts()` existed and was exported, but nothing called it,
-            // so a keyboard player got stock Xbox icons. With MnK on, `auto` now
-            // yields key caps, which is what the in-game Controls page says it does.
-            _ if nocx_hle::modules::gameinput::want_key_prompts() => {
-                Some(nocx_game::prompts::Style::KeyCaps)
-            }
-            _ if nocx_hle::modules::gameinput::playstation_pad_present() => {
-                Some(nocx_game::prompts::Style::PlayStation)
-            }
-            _ => None,
+        use nocx_game::prompts::Style;
+        use nocx_hle::modules::gameinput::{PromptMode, playstation_pad_present, prompt_mode};
+        let (mode, mnk_on) = prompt_mode();
+        let pad_pictures = || playstation_pad_present().then_some(Style::PlayStation);
+        let style = match mode {
+            PromptMode::Auto if mnk_on => Some(Style::Live { playstation: playstation_pad_present() }),
+            PromptMode::Auto | PromptMode::Controller => pad_pictures(),
+            PromptMode::Keyboard => Some(Style::KeyCaps),
+            PromptMode::Off => Some(Style::Hidden),
         };
+        let caps = matches!(style, Some(Style::KeyCaps | Style::Live { .. }));
         // Key caps name the keys `bindings.ini` binds (first choice of each control) as the
         // player's layout prints them, not the stand-in pad's fixed keys.
-        if style == Some(nocx_game::prompts::Style::KeyCaps) {
+        if caps {
             nocx_game::prompts::use_bound_keys(nocx_hle::modules::gameinput::prompt_keys());
             // The driver seat's keys, where several act otherwise: icons are swapped to them live while driving
             // (`nocx_hle::iconswap`).
             nocx_game::prompts::use_driving_keys(nocx_hle::modules::gameinput::prompt_keys_driving());
             nocx_game::prompts::use_printed_letters(nocx_hle::modules::gameinput::printed_letters());
         }
-        if let Some(style) = style {
-            let label = match style {
-                nocx_game::prompts::Style::PlayStation => "PlayStation symbols",
-                nocx_game::prompts::Style::KeyCaps => "Keyboard key caps",
-            };
-            if let Some(b) = build {
-                match unsafe { nocx_game::prompts::hook::install(&image, b.key_prompts, style) } {
-                    Ok(()) => {
-                        println!("prompts        {label}: hook placed");
-                        // Key caps: the driver seat's keys shown live by swapping icon numbers.
-                        if style == nocx_game::prompts::Style::KeyCaps {
-                            // SAFETY: the mapped, bound image; no title thread runs yet.
-                            unsafe { nocx_hle::iconswap::install(image.base()) };
+        match style {
+            None => println!("prompts        {}: the title's own Xbox pictures", mode.as_str()),
+            Some(style) => {
+                let label = style.label();
+                if let Some(b) = build {
+                    match unsafe { nocx_game::prompts::hook::install(&image, b.key_prompts, style) } {
+                        Ok(()) => {
+                            println!("prompts        {}: {label}: hook placed", mode.as_str());
+                            // Key caps: the driver seat's keys, and live the device in use, shown by swapping icon
+                            // numbers.
+                            if caps {
+                                // SAFETY: the mapped, bound image; no title thread runs yet.
+                                unsafe { nocx_hle::iconswap::install(image.base()) };
+                            }
                         }
+                        Err(refused) => println!("prompts        {label}: {refused}"),
                     }
-                    Err(refused) => println!("prompts        {label}: {refused}"),
                 }
             }
         }

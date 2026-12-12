@@ -19,3 +19,11 @@ pub(crate) fn fast_heap_tables() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(&ON, "NOCX_FAST_HEAP_TABLES", "fast heap table cache")
 }
+
+/// Deduplicate and coalesce redundant `D3D12_GLOBAL_BARRIER` entries within a
+/// single title `Barrier()` call (`NOCX_BARRIER_DEDUP=0` turns it off).
+#[inline]
+pub(crate) fn barrier_dedup() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "NOCX_BARRIER_DEDUP", "global barrier deduplication")
+}

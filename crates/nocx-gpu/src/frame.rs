@@ -89,6 +89,23 @@ pub fn current() -> u64 {
     FRAME.load(Ordering::Relaxed)
 }
 
+/// Draws a frame at or above which a second of frames counts as the world
+/// (the account picker draws 11, a loading screen tens, the city thousands).
+const WORLD_DRAWS: f64 = 2000.0;
+static WORLD: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// One second's mean draws a frame, from the present path.
+pub(crate) fn note_draws(draws: f64) {
+    if draws >= WORLD_DRAWS && WORLD.set(Instant::now()).is_ok() {
+        tracing::info!(draws, "world loaded: the first second at {WORLD_DRAWS} draws/frame or more");
+    }
+}
+
+/// When the first second drawing the world ended; `None` before it.
+pub fn world_loaded() -> Option<Instant> {
+    WORLD.get().copied()
+}
+
 /// Per event kind (origin, vblank, flip and later kinds): the last tick a
 /// wait for it ended on.
 static LAST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
@@ -135,6 +152,8 @@ pub(crate) extern "system" fn wait(
     let origin = kind == ORIGIN;
     let (mut tick, mut wait) = next_tick(kind);
     let limit = Duration::from_millis(u64::from(timeout_ms));
+    // What a frame's wait cost, hitch attribution: from here to the return.
+    let hitch_began = std::time::Instant::now();
     // A poll: its time is up before the clock's next tick can come.
     let _timed = crate::framewaits::call(if limit < clock_interval() {
         crate::framewaits::Call::EventPoll
@@ -191,6 +210,12 @@ pub(crate) extern "system" fn wait(
         wait_us = wait.as_micros() as u64,
         frame = current(),
         "frame wait: returned"
+    );
+    // The time this wait held the title's thread, whether it slept or was
+    // answered at once.
+    crate::hitch::add(
+        crate::hitch::Part::FrameEvent,
+        hitch_began.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
     );
     hr
 }

@@ -853,3 +853,19 @@ fn thread() -> String {
 
 /// Co-op's page in the F10 menu: not shown in this build (co-op has its own menu, F6).
 pub fn set_other_page(_page: nocx_abi::page::OtherPage) {}
+
+#[cfg(test)]
+mod dump_tests {
+    use super::file;
+
+    /// Writes the layer's own default `settings.ini` where a Python check can
+    /// read it, so the launcher is tested against the real file shape.
+    #[test]
+    fn dump_default_text() {
+        let path = std::env::var("NOCX_DUMP_INI").unwrap_or_default();
+        if path.is_empty() {
+            return;
+        }
+        std::fs::write(&path, file::default_text()).unwrap();
+    }
+}

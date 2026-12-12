@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use nocx_formats::gfx;
 use nocx_loader::{LoadedImage, SlotError};
 
-use super::{HookOffsets, Refusal, Style, font::Fonts};
+use super::{HookOffsets, Refusal, Style, font::Fonts, gamefont};
 
 /// The size of the buffer a string's text is read into: text of 511 bytes
 /// and its NUL at most.
@@ -99,6 +99,8 @@ enum Warning {
     Unreadable,
     NothingDrawn,
     TooManyMovies,
+    /// The icon movie came before the title's font library.
+    NoTitleFont,
 }
 
 static WARNED: AtomicU8 = AtomicU8::new(0);
@@ -106,10 +108,50 @@ static WARNED: AtomicU8 = AtomicU8::new(0);
 fn warn_once(warning: Warning) {
     let bit = 1 << warning as u8;
     if WARNED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
-        tracing::warn!(
-            ?warning,
-            "prompts: the icon movie keeps its gamepad pictures"
-        );
+        match warning {
+            Warning::NoTitleFont => tracing::warn!(
+                "prompts: the title's font library was not seen before the icon movie; labels use the host's font"
+            ),
+            _ => tracing::warn!(?warning, "prompts: the icon movie keeps its gamepad pictures"),
+        }
+    }
+}
+
+/// The largest movie read for the title's font (its font library is 0.9 MB, Series 1.0.2.1).
+const LARGEST_FONT_MOVIE_BYTES: usize = 16 << 20;
+
+/// Keeps the title's face when the store has just handed over its font library.
+///
+/// # Safety
+///
+/// `answer` names bytes the title holds readable for this call.
+unsafe fn take_font(answer: &str) {
+    if gamefont::taken() {
+        return;
+    }
+    let Some((fields, _)) = answer.strip_prefix("memory:$").and_then(|rest| rest.split_once(':')) else {
+        return;
+    };
+    let mut fields = fields.split(',');
+    let (Some(Ok(address)), Some(Ok(len))) = (
+        fields.next().map(|a| usize::from_str_radix(a, 16)),
+        fields.next().map(str::parse::<usize>),
+    ) else {
+        return;
+    };
+    if address == 0 || !(LARGEST_MOVIE_BYTES < len && len <= LARGEST_FONT_MOVIE_BYTES) {
+        return;
+    }
+    let from = address as *const u8;
+    // SAFETY: the store has just read the movie into the `len` bytes it
+    // names, more than a header's worth.
+    let header = unsafe { from.cast::<[u8; gfx::HEADER_BYTES]>().read_unaligned() };
+    if !gfx::names_movie(&header, len) {
+        return;
+    }
+    // SAFETY: as above; read in place, during this call only.
+    if let Some((face, glyphs)) = gamefont::take(unsafe { std::slice::from_raw_parts(from, len) }) {
+        tracing::info!(face, glyphs, "prompts: the key caps' labels use the title's own font");
     }
 }
 
@@ -329,8 +371,15 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
             return None;
         }
     }
+    if !gamefont::taken() {
+        warn_once(Warning::NoTitleFont);
+    }
     let fonts = OnceCell::new();
-    let glyph = |character| fonts.get_or_init(Fonts::open).glyph(character);
+    let glyph = |character| {
+        gamefont::glyph(character)
+            .or_else(|| gamefont::sign(character))
+            .or_else(|| fonts.get_or_init(Fonts::open).glyph(character))
+    };
     let style = STYLE.get().copied().unwrap_or(Style::KeyCaps);
     let warning = match style.redraw(&original, &glyph) {
         Ok(drawn) => {
@@ -342,16 +391,7 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
             let redrawn: &'static [u8] = Box::leak(drawn);
             kept.drawn.push(Drawn { original, redrawn });
             drop(kept);
-            match style {
-                Style::KeyCaps => tracing::info!(
-                    bytes = redrawn.len(),
-                    "prompts: key caps drawn into the icon movie"
-                ),
-                Style::PlayStation => tracing::info!(
-                    bytes = redrawn.len(),
-                    "prompts: PlayStation symbols drawn into the icon movie"
-                ),
-            }
+            tracing::info!(bytes = redrawn.len(), style = style.label(), "prompts: the icon movie redrawn");
             return Some(redrawn);
         }
         Err(Refusal::NotIconMovie) => return None,
@@ -418,14 +458,8 @@ fn serve(title: &Title, out: *mut UiString, name: UiString, memory: &InMemory) {
     // way the title's function has just assigned it; the text is copied.
     unsafe { (title.assign_string)(out, text.as_ptr()) };
     if !SERVED.swap(true, Ordering::Relaxed) {
-        match STYLE.get().copied().unwrap_or(Style::KeyCaps) {
-            Style::KeyCaps => {
-                tracing::info!("prompts: the title loads the icon movie with key caps");
-            }
-            Style::PlayStation => {
-                tracing::info!("prompts: the title loads the icon movie with PlayStation symbols");
-            }
-        }
+        let style = STYLE.get().copied().unwrap_or(Style::KeyCaps);
+        tracing::info!(style = style.label(), "prompts: the title loads the redrawn icon movie");
     }
 }
 
@@ -455,6 +489,10 @@ extern "system" fn movie_address(this: *mut c_void, out: *mut UiString, location
     let Some(answer) = (unsafe { UiText::read(answer) }) else {
         return;
     };
+    if request == Request::HandedOver {
+        // SAFETY: the store has just read the movie into the bytes the answer names.
+        unsafe { take_font(answer.as_str()) };
+    }
     let Some(memory) = InMemory::parse(answer.as_str()) else {
         return;
     };

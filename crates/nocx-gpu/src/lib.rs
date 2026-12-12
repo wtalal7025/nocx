@@ -21,6 +21,8 @@ pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
+mod computefeed;
+mod foldsends;
 mod askwhy;
 mod texheap;
 mod barriers;
@@ -29,10 +31,15 @@ mod byteviews;
 mod pix;
 mod made;
 mod heaps;
+mod memory_saver;
 mod sparse;
 pub mod cardmem;
 mod hostmem;
 mod poolheap;
+/// The small host copies packed into heaps they share.
+mod copyheaps;
+/// Host copies of memory the GPU owns, placed in heaps shared by many.
+mod ownedslab;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
@@ -96,6 +103,7 @@ pub mod queue;
 mod queues;
 pub mod reflex;
 pub mod regions;
+mod residency;
 pub mod resource;
 pub mod root;
 pub mod rootsize;
@@ -104,11 +112,13 @@ mod sampler;
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod screenshot;
+mod splash;
 pub mod sharpen;
 mod memory;
 mod shadow;
 mod safecopy;
 mod staging;
+mod nodof;
 #[cfg(feature = "diagnostics")]
 mod nullviews;
 #[cfg(feature = "diagnostics")]
@@ -123,6 +133,7 @@ mod texture;
 mod titleviews;
 pub mod planes;
 mod stall;
+mod hitch;
 pub mod streamed;
 pub mod tablefill;
 mod vmcalls;

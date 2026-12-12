@@ -13,7 +13,12 @@
 //! whose on-foot key cap shows the driver seat's key (A's 30 for X's 32, "Space"), as worked out from the bindings
 //! ([`swaps`]). An icon whose driver-seat key no icon shows keeps its own (the left stick's up-and-down 18, "W S").
 //!
-//! Every icon number asked for is logged once per context (on foot, driving, map) and way, with what it was shown as.
+//! With live prompts (`nocx_game::prompts::Style::Live`) the number is swapped, on both ways, for the copy of the
+//! icon with its gamepad picture while a pad is the device used last. An icon already on the screen keeps what it
+//! was made with until the title makes it again.
+//!
+//! Every icon number asked for is logged once per context (on foot, driving, map), device and way, with what it was
+//! shown as.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
@@ -122,18 +127,25 @@ fn swaps() -> &'static HashMap<u32, u32> {
     })
 }
 
-/// The icon to show for `asked` where the player is now; logged once per icon, context and way.
+/// The icon to show for `asked` where the player is now, with the device in use: with live prompts and a pad used
+/// last, the copy of the icon with its gamepad picture (`nocx_game::prompts::pad_picture`); else its key cap, the
+/// driver seat's while driving. Logged once per icon, context, device and way.
 fn swapped(asked: u32, way: &'static str) -> u32 {
     let context = context();
-    let shown = match context {
-        Context::Driving => swaps().get(&asked).copied().unwrap_or(asked),
-        _ => asked,
+    let pad = crate::modules::gameinput::pad_in_use();
+    let shown = match (pad.then(|| nocx_game::prompts::pad_picture(asked)).flatten(), context) {
+        (Some(picture), _) => picture,
+        (None, Context::Driving) => swaps().get(&asked).copied().unwrap_or(asked),
+        (None, _) => asked,
     };
-    static SEEN: Mutex<Option<HashSet<(u32, Context, &'static str)>>> = Mutex::new(None);
-    let first =
-        SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert((asked, context, way));
+    static SEEN: Mutex<Option<HashSet<(u32, Context, bool, &'static str)>>> = Mutex::new(None);
+    let first = SEEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashSet::new)
+        .insert((asked, context, pad, way));
     if first {
-        tracing::info!(asked, shown, context = ?context, way, "prompts: icon asked for (first time in this context)");
+        tracing::info!(asked, shown, context = ?context, pad, way, "prompts: icon asked for (first time in this context)");
     }
     shown
 }

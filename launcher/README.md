@@ -34,6 +34,52 @@ The `.desktop` file's `Exec=` line is written for `~/.local/bin/nocx-launcher`,
 which is the symlink above. If you install somewhere else, edit that line to
 match.
 
+### The libraries it needs
+
+The launcher is a GTK 4 application, so its libraries come from your
+distribution, not from this repository. Install them before the first run:
+
+| Distribution | Required (GTK 4 + libadwaita) | Optional (VTE 3.91) |
+|---|---|---|
+| Debian / Ubuntu / PikaOS | `sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1` | `gir1.2-vte-3.91` |
+| Fedora / RHEL / Bazzite | `sudo dnf install python3 python3-gobject gtk4 libadwaita` | `vte291-gtk4` |
+| Arch / Manjaro | `sudo pacman -S python python-gobject gtk4 libadwaita` | `vte4` |
+| openSUSE | `sudo zypper install python3 python3-gobject gtk4 libadwaita typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1` | `typelib-1_0-Vte-3_91` |
+
+Two names are easy to get wrong:
+
+- On Fedora the GTK 4 package is **`vte291-gtk4`**, not `vte291`. `vte291` is
+  the GTK 3 build and ships the `Vte-2.91` typelib, so installing it leaves you
+  with exactly `Namespace Vte not available for version 3.91`.
+- On openSUSE there is no `libvte-2_91-gtk4` package. The typelib is
+  `typelib-1_0-Vte-3_91`. openSUSE also keeps typelibs in separate packages, so
+  `gtk4` alone does not provide the `Gtk-4.0` typelib — install
+  `typelib-1_0-Gtk-4_0` and `typelib-1_0-Adw-1` too.
+
+VTE is optional. It is the terminal widget used to show command output and to
+let `sudo` ask for a password inside the launcher. Without it the launcher
+still starts, and the Pre-Requirements page shows the exact install commands
+for you to run in your own terminal.
+
+### On Bazzite and other image-based systems
+
+Bazzite is an immutable Fedora image, so `dnf install` does not layer packages
+the usual way. GTK 4 and libadwaita are already in the base image. VTE may or
+may not be present: older images shipped Ptyxis (which links the GTK 4 VTE
+library), but Ptyxis was removed as the default terminal in 2026, so check
+rather than assume:
+
+```bash
+rpm -q vte291-gtk4
+python3 -c "import gi; gi.require_version('Vte','3.91'); from gi.repository import Vte; print('VTE ok')"
+```
+
+If something is missing, the supported route is a Fedora distrobox container
+(`distrobox create --name nocx --image fedora:latest`), installing the packages
+inside it. `rpm-ostree install` is the last resort: it needs a reboot and can
+pause updates or block rebasing. Because VTE is optional, a Bazzite user with
+GTK 4 and libadwaita can run the launcher as it is.
+
 ## What it changes
 
 Two files, both written atomically and with their comments preserved:
@@ -55,6 +101,13 @@ next to it.
 
 - Python 3.10 or newer
 - GTK 4 and libadwaita (`python3-gi`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`)
+- Optional: VTE 3.91 (`gir1.2-vte-3.91` on Debian/Ubuntu, `vte291-gtk4` on
+  Fedora, `vte4` on Arch, `typelib-1_0-Vte-3_91` on openSUSE). This is the GTK 4
+  terminal widget, used only to show command output and to let `sudo` ask for a
+  password inside the launcher. **The launcher starts without it.** Without VTE
+  the Pre-Requirements page shows the exact install commands in a plain text
+  view for you to run in your own terminal, and every other page works normally.
+  See "The libraries it needs" below for the full per-distribution list.
 - The Nocx layer installed, and the game run at least once so `settings.ini`
   exists
 

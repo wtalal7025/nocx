@@ -23,9 +23,10 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
+use std::ops::{Deref, DerefMut};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::FromRawHandle;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
@@ -951,7 +952,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
                 if !bounce {
                     return read_into(request, out).map(|()| size);
                 }
-                let mut data = vec![0; size];
+                let mut data = ScratchBuf::take(&SCRATCH_A, size);
                 read_into(request, &mut data)?;
                 out.copy_from_slice(&data);
                 Ok(size)
@@ -1019,15 +1020,92 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
         .as_ref()
 }
 
+/// Reusable worker-thread scratch buffers, so streamed requests avoid
+/// repeated multi-megabyte heap allocation/free churn. A buffer over the cap
+/// is let go when it is returned rather than kept on the thread.
+const SCRATCH_RETAIN_CAP: usize = 8 << 20;
+
+thread_local! {
+    static SCRATCH_A: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+    static SCRATCH_B: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+}
+
+struct ScratchBuf {
+    slot: &'static std::thread::LocalKey<Cell<Vec<u8>>>,
+    buf: Vec<u8>,
+}
+
+impl ScratchBuf {
+    fn take(slot: &'static std::thread::LocalKey<Cell<Vec<u8>>>, len: usize) -> Self {
+        let mut buf = slot.with(Cell::take);
+        buf.resize(len, 0);
+        Self { slot, buf }
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.buf.truncate(len);
+    }
+
+    /// The allocation kept for reuse; `[u8]` has no such method of its own.
+    #[cfg(test)]
+    fn capacity(&self) -> usize {
+        self.buf.capacity()
+    }
+}
+
+impl Deref for ScratchBuf {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl DerefMut for ScratchBuf {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.buf
+    }
+}
+
+impl Drop for ScratchBuf {
+    fn drop(&mut self) {
+        let mut buf = std::mem::take(&mut self.buf);
+        buf.clear();
+        if buf.capacity() > SCRATCH_RETAIN_CAP {
+            buf = Vec::new();
+        }
+        self.slot.with(|cell| cell.set(buf));
+    }
+}
+
+/// A request's source bytes: the title's own memory, or a scratch buffer read
+/// from the file. Carries the scratch buffer's ownership with it, so the
+/// buffer goes back to its slot when the source is dropped.
+enum SourceBuf {
+    Borrowed(&'static [u8]),
+    Scratch(ScratchBuf),
+}
+
+impl Deref for SourceBuf {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            SourceBuf::Borrowed(s) => s,
+            SourceBuf::Scratch(s) => s,
+        }
+    }
+}
+
 /// A compressed request's source as the last stage takes it: read, and
 /// with zlib before BCPack (the console's order) inflated.
-fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn unpacked_source(request: &Request, bc: u8) -> Result<SourceBuf, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
-        let mut packed = vec![0; request.intermediate_size as usize];
+        let mut packed = ScratchBuf::take(&SCRATCH_B, request.intermediate_size as usize);
         let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
         packed.truncate(n);
-        return Ok(Cow::Owned(packed));
+        return Ok(SourceBuf::Scratch(packed));
     }
     Ok(source)
 }
@@ -1120,17 +1198,17 @@ fn load_bcpack_tables() -> Result<Tables, String> {
 
 /// A compressed request's source: borrowed from memory, or read from the
 /// file.
-fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn read_source(request: &Request) -> Result<SourceBuf, HRESULT> {
     let _zone = nocx_tracy::zone!("dstorage: read the source");
     let size = request.source_size as usize;
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `size` bytes until completion.
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
-        return Ok(Cow::Borrowed(bytes));
+        return Ok(SourceBuf::Borrowed(bytes));
     }
-    let mut bytes = vec![0; size];
+    let mut bytes = ScratchBuf::take(&SCRATCH_A, size);
     read_into(request, &mut bytes)?;
-    Ok(Cow::Owned(bytes))
+    Ok(SourceBuf::Scratch(bytes))
 }
 
 /// Fills `out` (the source size) from the request's file or memory.
@@ -1274,5 +1352,99 @@ mod queue_tests {
         assert!(!destination_in_flight(at, 32));
         release(a);
         release(b);
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    /// A fresh slot for a test: the shared `SCRATCH_A`/`SCRATCH_B` would let
+    /// one test see another's buffer.
+    thread_local! {
+        static T_SLOT: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+        static U_SLOT: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+    }
+
+    #[test]
+    fn a_returned_buffer_keeps_its_capacity_and_comes_back_zeroed() {
+        let first = ScratchBuf::take(&T_SLOT, 4096);
+        assert_eq!(first.len(), 4096);
+        assert!(first.iter().all(|&b| b == 0));
+        let cap = first.capacity();
+        drop(first);
+        // The slot itself holds the allocation again: a take that did not
+        // return the buffer would leave an empty slot here, and the next take
+        // would be a fresh allocation that merely happens to be as large.
+        assert!(T_SLOT.with(|c| c.take().capacity()) >= cap, "the slot must hold the returned buffer");
+        let mut second = ScratchBuf::take(&T_SLOT, 4096);
+        assert!(second.capacity() >= cap);
+        // `resize` zero-fills, so nothing of an earlier request survives.
+        assert!(second.iter().all(|&b| b == 0));
+        second[0] = 0xAB;
+        drop(second);
+        assert!(ScratchBuf::take(&T_SLOT, 4096).iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn a_longer_request_grows_the_buffer_and_a_shorter_one_keeps_the_bigger_one() {
+        drop(ScratchBuf::take(&T_SLOT, 1 << 20));
+        let big = ScratchBuf::take(&T_SLOT, 1 << 20).capacity();
+        drop(ScratchBuf::take(&T_SLOT, 1 << 10));
+        assert!(ScratchBuf::take(&T_SLOT, 1 << 10).capacity() >= big, "a small request must not shrink the slot");
+    }
+
+    #[test]
+    fn truncate_shortens_the_view_without_freeing() {
+        let mut buf = ScratchBuf::take(&T_SLOT, 8192);
+        let cap = buf.capacity();
+        buf.truncate(100);
+        assert_eq!(buf.len(), 100);
+        assert_eq!(buf.capacity(), cap);
+    }
+
+    #[test]
+    fn a_buffer_over_the_cap_is_let_go_rather_than_kept() {
+        let over = SCRATCH_RETAIN_CAP + 1;
+        drop(ScratchBuf::take(&T_SLOT, over));
+        // Kept: at or under the cap.
+        drop(ScratchBuf::take(&T_SLOT, SCRATCH_RETAIN_CAP));
+        assert!(ScratchBuf::take(&T_SLOT, SCRATCH_RETAIN_CAP).capacity() >= SCRATCH_RETAIN_CAP);
+        // Let go: one byte over, so the next take starts from nothing.
+        drop(ScratchBuf::take(&T_SLOT, over));
+        assert_eq!(T_SLOT.with(Cell::take).capacity(), 0);
+    }
+
+    #[test]
+    fn two_slots_are_live_at_once_without_one_clobbering_the_other() {
+        // What `execute` does on a bounced file read: the source in one slot
+        // while the intermediate sits in the other.
+        let mut a = ScratchBuf::take(&T_SLOT, 64);
+        let mut b = ScratchBuf::take(&U_SLOT, 64);
+        a[0] = 0x11;
+        b[0] = 0x22;
+        // Taking the first slot again while it is out must not hand back the
+        // same allocation: `Cell::take` leaves it empty, so this is a new one.
+        let mut c = ScratchBuf::take(&T_SLOT, 64);
+        c[0] = 0x33;
+        assert_eq!(a[0], 0x11, "a live buffer must survive a second take of its slot");
+        assert_eq!(b[0], 0x22);
+        assert_eq!(c[0], 0x33);
+        // Returned in any order, both slots end up holding a buffer.
+        drop(a);
+        drop(b);
+        drop(c);
+        assert!(T_SLOT.with(Cell::take).capacity() >= 64);
+        assert!(U_SLOT.with(Cell::take).capacity() >= 64);
+    }
+
+    #[test]
+    fn a_source_reads_through_the_deref_of_both_kinds() {
+        let borrowed: &'static [u8] = &[1, 2, 3];
+        let from_memory = SourceBuf::Borrowed(borrowed);
+        assert_eq!(&*from_memory, &[1, 2, 3]);
+        let from_file = SourceBuf::Scratch(ScratchBuf::take(&T_SLOT, 3));
+        assert_eq!(from_file.len(), 3);
+        assert_eq!(&*from_file, &[0, 0, 0]);
     }
 }

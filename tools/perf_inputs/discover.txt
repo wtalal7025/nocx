@@ -1,0 +1,34 @@
+# Discovery: what does it take to get from the menu into gameplay?
+#
+# Not a measurement script. It presses A on a timer and the log's
+# draws/frame says which press got past the menu: a menu is ~11 draws, the
+# world is thousands. Kept in the tree so the path found with it can be
+# checked again after a title update.
+#
+# Seconds count from the process start (gameinput/script.rs `process_start`).
+# The title reached its menu about 7 s in on the last run, so the first press
+# waits for it.
+
+# Menu is up by ~10 s; press A on whatever is selected.
+12s press A 150
+16s press A 150
+20s press A 150
+24s press A 150
+28s press A 150
+
+# Whatever the menu asked next (a slot, a confirm, a "continue").
+32s press A 150
+36s press A 150
+40s press A 150
+44s press A 150
+
+# Loading screens swallow presses; give the world time, then keep trying.
+48s press A 150
+52s press A 150
+56s press A 150
+60s press A 150
+64s press A 150
+68s press A 150
+72s press A 150
+76s press A 150
+80s press A 150
