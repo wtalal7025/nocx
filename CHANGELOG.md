@@ -1,7 +1,21 @@
 # Changelog
 
-All notable changes to nocx are recorded here. Numbers in this file were
-measured on real hardware unless the line says otherwise.
+All notable changes to Dragon are recorded here. Dragon was previously known
+as Nocx. The program file is still `nocx.exe`. Numbers in this file were
+measured on real hardware unless the line says otherwise. A number from one
+card is that card, not a promise for every PC.
+
+## v0.0.6 — 2026-12-12
+
+The download matches the name. The game layer is the same program as v0.0.5.
+
+### New
+
+- The launcher sidebar, the desktop name, and this page say Dragon.
+- About says Dragon was previously known as Nocx, and names Archie, awoofer,
+  Copper, piner, sil3nt, and withdrawals for support and feedback.
+- On a current Linux, `nocx.exe` can be opened directly once the launcher
+  has set the game folder.
 
 ## v0.0.5 — 2026-12-11
 

@@ -58,12 +58,12 @@ keeps working.
 
 ## Install
 
-Download `nocx-v0.0.5-linux-x86_64.tar.gz` and `SHA256SUMS` from the button at
+Download `nocx-v0.0.6-linux-x86_64.tar.gz` and `SHA256SUMS` from the button at
 the top, put both in the same folder, then:
 
 ```sh
-tar -xzf nocx-v0.0.5-linux-x86_64.tar.gz
-cd nocx-v0.0.5
+tar -xzf nocx-v0.0.6-linux-x86_64.tar.gz
+cd nocx-v0.0.6
 sha256sum -c SHA256SUMS
 ./launcher/nocx-launcher
 ```
@@ -95,7 +95,8 @@ written in that file by hand.
 
 ## This release
 
-v0.0.5. The name you see is Dragon. It was Nocx.
+v0.0.6. The download says Dragon, the same as the launcher. It was Nocx.
+The game itself is the v0.0.5 program.
 
 **New**
 
@@ -186,10 +187,10 @@ To build the archive users download:
 ```sh
 bash linux/build.sh
 cp target/x86_64-pc-windows-msvc/release/nocx.exe bin/nocx.exe
-bash linux/package.sh --version 0.0.5
+bash linux/package.sh --version 0.0.6
 ```
 
-That writes `dist/nocx-v0.0.5-linux-x86_64.tar.gz` and `dist/SHA256SUMS`. It refuses to pack a binary older than its source or a shader payload that disagrees with the build.
+That writes `dist/nocx-v0.0.6-linux-x86_64.tar.gz` and `dist/SHA256SUMS`. It refuses to pack a binary older than its source or a shader payload that disagrees with the build.
 
 You do not need any of this to play. Download the release above.
 
