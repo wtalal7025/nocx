@@ -14,9 +14,6 @@
   </a>
 </p>
 
-
-
-
 [Install](#install) · [This release](#this-release) · [What you get](#what-you-get) · [Keys](#keys) · [Settings](#settings) ·
 [When something goes wrong](#when-something-goes-wrong) · [Report a bug](https://github.com/wtalal7025/dragon/issues/new)
 
@@ -44,8 +41,9 @@ for a 6 GB card or a 24 GB card. An RX 6900 XT has not been measured yet.
 There are no game files here. You need your own copy of the game, made from a
 copy you obtained lawfully; this project does not help you get one.
 
-Controllers do not work yet. No `SDL3.dll` is shipped, so it is keyboard and
-mouse for now.
+Controllers work. Xbox and other XInput-style pads are read through XInput.
+`SDL3.dll` is not shipped; it is only needed for DualShock 4 and DualSense
+pads, which XInput does not see.
 
 ## About
 
@@ -74,14 +72,14 @@ Download `nocx-v0.0.6-linux-x86_64.tar.gz` and `SHA256SUMS` from the button at
 the top, put both in the same folder, then:
 
 ```sh
+sha256sum -c SHA256SUMS
 tar -xzf nocx-v0.0.6-linux-x86_64.tar.gz
 cd nocx-v0.0.6
-sha256sum -c SHA256SUMS
 ./launcher/nocx-launcher
 ```
 
-The launcher opens. Pick your game folder, press **Check** on Requirements,
-pick a graphics preset, then **Prepare** or **Play**. The first start builds
+The launcher opens. Pick your game folder, press **Check again** on
+Requirements, pick a graphics preset, then **Prepare** or **PLAY**. The first start builds
 shaders and shows a bar under the logo. Later starts use what was already
 built.
 
@@ -90,7 +88,9 @@ set the game folder.
 
 > [!NOTE]
 > Requirements wants `umu-run`, `winetricks`, a Vulkan driver and Proton
-> Experimental. The page lists what is missing and installs it for you.
+> Experimental. The page lists what is missing. **Install packages** shows
+> the exact commands first and runs them on a second press (without the
+> optional VTE terminal library, it shows the commands to run yourself).
 >
 > Wine ships an old `d3dcompiler_47.dll` that leaves ray tracing off without
 > saying so. Setup replaces it with Microsoft's.
@@ -107,8 +107,10 @@ written in that file by hand.
 
 ## This release
 
-v0.0.6. The download says Dragon, the same as the launcher. It was Nocx.
-The game itself is the v0.0.5 program.
+v0.0.6. The download and launcher now say Dragon (previously Nocx), and
+About credits the testers. The game itself is the v0.0.5 program, unchanged.
+
+**From v0.0.5, included unchanged**
 
 **New**
 
@@ -151,7 +153,7 @@ The 8 GB and 10–12 GB presets are estimates from the 16 GB numbers, not measur
 | `F11` | Lock / unlock the mouse |
 | `[` `]` | Mouse sensitivity down / up |
 
-Keyboard and mouse is on by default, and the game draws key caps instead of Xbox icons. Rebind anything in `F10` → Controls and the prompts follow.
+Keyboard and mouse is on by default. With Button prompts on `auto`, the game draws key caps while you use keyboard and mouse, and controller pictures once you use a pad. Rebind anything in `F10` → Controls and the prompts follow.
 
 ## Settings
 
@@ -166,11 +168,11 @@ Everything the launcher does ends up in `~/.config/nocx/linux.env`, one `KEY=val
 | `NOCX_PERF_OVERLAY=1` | Show the performance panel |
 | `NOCX_PRELOAD_THREADS=6` | Cores used to compile shaders ahead of the game |
 
-The launcher's graphics page writes these for you.
+The launcher writes these for you.
 
 ## When something goes wrong
 
-The log of the last run is `~/.local/share/nocx/play.log`. Attach it to an [issue](https://github.com/wtalal7025/dragon/issues/new).
+The log of the last run is `~/.local/share/nocx/play.log` (and `~/.local/share/nocx/launcher.log` for launcher issues). Attach them to an [issue](https://github.com/wtalal7025/dragon/issues/new).
 
 | What you see | What to do |
 |---|---|
@@ -179,9 +181,9 @@ The log of the last run is `~/.local/share/nocx/play.log`. Attach it to an [issu
 | Ray tracing silently off | Wine's old `d3dcompiler_47.dll` is still in place. Run `bash linux/setup.sh` |
 | Button prompts show the wrong device | `F10` → Controls → Button prompts: `auto` follows the device you use last, `keyboard`, `controller`, or `off` for no icons (next start) |
 | Frame rate far below the one measured card | Frame generation may be on at 1440p. Turn it off and compare again on your own card |
-| Game asserts or aborts at start | Output below 1440p on a Series X setup. Set it back in the graphics page |
+| Game asserts or aborts at start | Output below 1440p on a Series X setup. Set it back in the launcher |
 | Screen freezes or the desktop restarts mid-game (AMD) | Check `journalctl -k -b -1 \| grep amdgpu` for `ring ... timeout` and attach it with `play.log`. For a `ring comp_...` timeout, try `VKD3D_CONFIG=pipeline_library_app_cache,memory_allocator_skip_clear` in `~/.config/nocx/linux.env` (opt-in: an [AMD workaround from larp](https://git.larpcity.xyz/larpcity/larp), not a default) |
-| Controller not detected | Expected for now. Keyboard and mouse only |
+| Controller not detected | Xbox and other XInput-style pads work through XInput; DualShock 4 and DualSense need `SDL3.dll` (not shipped). Make sure the pad is connected before starting, and attach `play.log` to an issue if it still isn't seen |
 
 ## Building
 
@@ -230,7 +232,7 @@ Dragon also takes ports and ideas from these GPL-3.0 projects:
 - **sixm** by **traidy2222**: online multiplayer. It is a separate GPL-3.0
   project, downloaded on its own and not shipped with Dragon.
 
-### Support and feedback
+### Thanks to testers
 
 Thanks to **Archie**, **awoofer**, **Copper**, **piner**, **sil3nt**, and
 **withdrawals** for testing, bug reports, and feedback.
