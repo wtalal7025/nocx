@@ -15,6 +15,8 @@
 [![Proton](https://img.shields.io/badge/Proton-Experimental-1A9FFF?logo=steam&logoColor=white)](#what-you-need)
 [![Rust 1.98.1](https://img.shields.io/badge/Rust-1.98.1-CE422B?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![Licence](https://img.shields.io/github/license/wtalal7025/dragon)](LICENSE)
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Dragon-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/nocxz)
+
 
 </div>
 
@@ -222,6 +224,12 @@ Dragon also takes ports and ideas from these GPL-3.0 projects:
 
 Thanks to **Archie**, **awoofer**, **Copper**, **piner**, **sil3nt**, and
 **withdrawals** for testing, bug reports, and feedback.
+
+## Support
+
+If you enjoy Dragon and would like to help its development, you can support it on Ko-fi. It is completely optional, and thank you.
+
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Dragon-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/nocxz)
 
 ## Licence
 
