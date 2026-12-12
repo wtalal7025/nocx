@@ -316,3 +316,8 @@ Prepare timer + 32-entry marker `~/.local/share/nocx/prepared.txt`, sixm toggle)
 - RADV GFX1201 has a graphics family (1 queue, also compute+transfer) and a separate compute family (4). vkd3d enables stagger only when two D3D12 queues share one Vulkan queue and one of them is DIRECT. No "Enabling staggered" line in the run logs either way (vkd3d logs that only on a change).
 - World 5:95, similar draw counts: stagger on 30.5 fps at 7826 draws, 32.0 at 7247; off 31.4 at 7516. The off run at 38.2 fps had median 4525 draws, not the same scene. Graphics "sent and not begun" 6.68 vs 6.48 ms; "lists of one submission" 1.51 vs 1.32. No gain. Screenshot shots-stagoff1/0043.jpg looked normal.
 - Frame generation is off in linux.env, so the case stagger exists for (a second graphics queue for FSR3) is not this setup.
+
+## Exact min/max (2026-12-11 23:22, exe e0d215c7, no rebuild)
+- NOCX_SHADER_OPT=5247 = default 127 | 1024 (OPT_MINMAX_CONST: plain FMax/FMin when one source is a non-zero constant) | 4096 (OPT_MINMAX_EQUAL: the two-zeros test as a float compare). Both exact (lower.rs max_min). 2048 (PLAIN, not exact) not set. Native f16 stays off (asked=false).
+- Warm mm-warm1: 55k pipelines, ~6/s then ~70/s, 0 left before the A/B. The picker clicker timed out during the warm (40 clicks); the measured runs all reached the world.
+- World 5:95: off 32.2 fps at 6606 draws, 33.0 at 7052; on 33.7 at 7056, 31.0 at 7418. 5% lows 24.7-25.1 all four. Card: graphics work 18.59 ms off, 19.81 ms on (on2 is the heavier scene). No shader in the top 16 dropped by more than 0.19 ms. Screenshot shots-mmon1/0046.jpg looked normal. Not enabled.
