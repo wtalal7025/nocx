@@ -162,6 +162,98 @@ window.nocx list.navigation-sidebar > row:selected {
   background-image: linear-gradient(90deg, #ff3d2e, #ffb11a);
 }
 
+/* --- progress ---------------------------------------------------------- */
+
+.progress-page {
+  padding: 24px 24px 32px 24px;
+}
+
+.goal-tiles {
+  padding: 0;
+}
+
+.goal-tiles > flowboxchild {
+  padding: 0;
+  border-radius: 14px;
+  background-color: alpha(#ffffff, 0.04);
+  border: 1px solid alpha(#ffffff, 0.06);
+}
+
+.goal-tiles > flowboxchild:hover {
+  background-color: alpha(#ffffff, 0.08);
+}
+
+.goal-tiles > flowboxchild:selected {
+  background-image: linear-gradient(135deg, alpha(#ff3d2e, 0.30), alpha(#ff7a1a, 0.10));
+  border-color: alpha(#ff7a1a, 0.75);
+  color: #ffffff;
+}
+
+.goal-tile {
+  min-width: 76px;
+  padding: 12px 4px 10px 4px;
+}
+
+.goal-untouched > image,
+.goal-untouched > label {
+  opacity: 0.5;
+}
+
+.goal-count {
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.goal-label {
+  font-size: 0.78em;
+  color: alpha(#ffffff, 0.6);
+}
+
+.goal-done > .goal-count {
+  color: #9ff2c3;
+}
+
+.goal-tile progressbar trough,
+.goal-tile progressbar progress {
+  min-width: 0;
+  min-height: 4px;
+  border-radius: 2px;
+}
+
+.goal-tile progressbar {
+  margin: 0 5px;
+}
+
+.goal-tile progressbar trough {
+  background-color: alpha(#ffffff, 0.08);
+}
+
+.goal-tile progressbar progress {
+  background-image: linear-gradient(90deg, #ff3d2e, #ffb11a);
+}
+
+.goal-done progressbar progress {
+  background-image: none;
+  background-color: #3ddc84;
+}
+
+.achievement-badge {
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid alpha(#ffffff, 0.14);
+}
+
+.achievement-points { min-width: 44px; }
+
+.points-low { background-color: alpha(#c9783f, 0.45); }
+.points-mid { background-color: alpha(#aeb9cc, 0.40); }
+.points-high { background-color: alpha(#ffb11a, 0.50); }
+
+.achievement-locked .achievement-badge,
+.achievement-locked .title {
+  opacity: 0.55;
+}
+
 /* --- play bar ---------------------------------------------------------- */
 
 .play-row {
