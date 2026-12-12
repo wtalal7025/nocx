@@ -6,6 +6,13 @@
   <img src="docs/assets/nocx-download.png" alt="Download the latest release" width="420">
 </a>
 
+<a href="https://ko-fi.com/nocxz">
+  <img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Dragon on Ko-fi" height="36">
+</a>
+
+
+
+
 [Install](#install) · [This release](#this-release) · [What you get](#what-you-get) · [Keys](#keys) · [Settings](#settings) ·
 [When something goes wrong](#when-something-goes-wrong) · [Report a bug](https://github.com/wtalal7025/dragon/issues/new)
 
@@ -15,7 +22,6 @@
 [![Proton](https://img.shields.io/badge/Proton-Experimental-1A9FFF?logo=steam&logoColor=white)](#what-you-need)
 [![Rust 1.98.1](https://img.shields.io/badge/Rust-1.98.1-CE422B?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![Licence](https://img.shields.io/github/license/wtalal7025/dragon)](LICENSE)
-[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Dragon-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/nocxz)
 
 
 </div>
@@ -229,7 +235,7 @@ Thanks to **Archie**, **awoofer**, **Copper**, **piner**, **sil3nt**, and
 
 If you enjoy Dragon and would like to help its development, you can support it on Ko-fi. It is completely optional, and thank you.
 
-[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Dragon-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/nocxz)
+[![Support Dragon on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/nocxz)
 
 ## Licence
 
