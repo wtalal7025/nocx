@@ -2,13 +2,17 @@
 
 <img src="docs/assets/dragon-logo.png" alt="Dragon" width="800">
 
-<a href="https://github.com/wtalal7025/dragon/releases/latest">
-  <img src="docs/assets/nocx-download.png" alt="Download the latest release" width="420">
-</a>
+<p align="center">
+  <a href="https://github.com/wtalal7025/dragon/releases/latest">
+    <img src="docs/assets/nocx-download.png" alt="Download the latest release" width="420">
+  </a>
+</p>
 
-<a href="https://ko-fi.com/nocxz">
-  <img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Dragon on Ko-fi" height="36">
-</a>
+<p align="center">
+  <a href="https://ko-fi.com/nocxz">
+    <img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Dragon on Ko-fi" height="36">
+  </a>
+</p>
 
 
 
