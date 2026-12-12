@@ -171,7 +171,7 @@ class Launcher(Adw.Application):
 
         brand = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         brand.add_css_class("brand")
-        name_label = Gtk.Label(label="NOCX", xalign=0.0)
+        name_label = Gtk.Label(label="Dragon", xalign=0.0)
         name_label.add_css_class("brand-name")
         brand.append(name_label)
         tagline = Gtk.Label(label="Xbox Series layer for Linux", xalign=0.0)
@@ -897,9 +897,11 @@ class Launcher(Adw.Application):
         credits = Adw.PreferencesGroup()
         credits.set_title("Built on")
         page.add(credits)
-        credits.add(self.info_row("larp", "The layer nocx is forked from, through Jaxe. GPL-3.0."))
+        credits.add(self.info_row("Dragon", "Previously known as Nocx. The program and its settings keep the old names."))
+        credits.add(self.info_row("larp", "The layer Dragon is forked from, through Jaxe. GPL-3.0."))
         credits.add(self.info_row("Jaxe, VictoryArch, MiniXS", "Fixes and the Prepare mode taken from their forks, credited in NOTICE."))
         credits.add(self.info_row("sixm", "Online multiplayer, by traidy2222. GPL-3.0, downloaded separately."))
+        credits.add(self.info_row("Support and feedback", "Archie, awoofer, Copper, piner, sil3nt, and withdrawals."))
         return page
 
     # --- helpers -----------------------------------------------------------
