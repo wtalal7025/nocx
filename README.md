@@ -196,11 +196,32 @@ You do not need any of this to play. Download the release above.
 
 ## Credits
 
-Dragon was previously known as Nocx.
+Dragon exists because of the work of the projects and people it was built on:
 
-Built on work by CNF, Larp, Jaxe, SousaTrashBin and iceboerg00. The intro skip, the shader replacement set and the AMD tuning in this tree come from them.
+- **CNF**
+- **Larp**
+- **Jaxe**
+- **SousaTrashBin**
+- **iceboerg00**
 
-Support and feedback: Archie, awoofer, Copper, piner, sil3nt, and withdrawals.
+Thank you. The intro skip, the shader replacement set and the AMD-specific
+tuning in this tree come from that work.
+
+Dragon also takes ports and ideas from these GPL-3.0 projects:
+
+- **PengVIn**: the layout of the first screen (logo on black, prompts moved
+  under it) and of the controller pictures beside key caps. Dragon's code for
+  both is its own.
+- **VictoryArch** (VA-1.1.4): pipeline preload, the basis of the Prepare mode.
+- **MiniXS**: geometry tiles mapped behind copies.
+- **freaky-larp** (2.1.0): ReBAR copies, opt-in.
+- **sixm** by **traidy2222**: online multiplayer. It is a separate GPL-3.0
+  project, downloaded on its own and not shipped with Dragon.
+
+### Support and feedback
+
+Thanks to **Archie**, **awoofer**, **Copper**, **piner**, **sil3nt**, and
+**withdrawals** for testing, bug reports, and feedback.
 
 ## Licence
 
