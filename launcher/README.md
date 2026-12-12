@@ -97,6 +97,27 @@ Keys the launcher does not own are never touched, and a key it sets to "leave
 unset" is commented out rather than deleted, so the upstream explanation stays
 next to it.
 
+## Progress
+
+The Progress page shows the game's 100% checklist as tiles and the 54
+achievements under them. Pick a tile to see its full name, its count and how
+much of the 100% it is worth.
+
+Both come from the story saves in `~/.local/share/nocx/data/<title id>/saves`.
+The page reads them again each time it is opened and never writes to them. The
+checklist is the newest save's; an achievement counts as unlocked if any save
+has it.
+
+- The date on an achievement is the date of the oldest save that has it. The
+  game does not store when it was unlocked.
+- The save keeps a share for each line, not a count, so counts are worked out
+  from it. The story has no count, so it shows as a percentage.
+- Hidden achievements keep their name and text back until they are unlocked.
+
+Decryption uses OpenSSL's `libcrypto` through `ctypes`, which Python's own
+`ssl` module already needs, so there is nothing more to install. The format was
+checked against saves of build 1.0.2.1.
+
 ## Requirements
 
 - Python 3.10 or newer
@@ -148,6 +169,9 @@ nocx_launcher/
   config.py                comment-preserving env and ini writers
   profiles.py              presets and option vocabularies
   systeminfo.py            install, GPU and driver detection
+  progress.py              checklist and achievements, read from the saves
+  progress_page.py         the Progress page
+  icons/                   the Progress page's icons
 ```
 
 ## Status

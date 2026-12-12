@@ -5,6 +5,16 @@ as Nocx. The program file is still `nocx.exe`. Numbers in this file were
 measured on real hardware unless the line says otherwise. A number from one
 card is that card, not a promise for every PC.
 
+## Unreleased
+
+### New
+
+- **A Progress page in the launcher, under Saves.** The 35 lines of the
+  game's 100% checklist and their total as tiles, with the 54 achievements
+  under them. Both are read from the story saves, so progress made before
+  this version counts and the game does not have to be running. The saves are
+  only read, never written.
+
 ## v0.0.6 — 2026-12-12
 
 The download matches the name. The game layer is the same program as v0.0.5.

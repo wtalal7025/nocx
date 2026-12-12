@@ -28,6 +28,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from . import diag, prepare, profiles, running, saves, sixm, systeminfo  # noqa: E402
 from .config import EnvFile, IniFile  # noqa: E402
 from .prereq_page import PrereqPage  # noqa: E402
+from .progress_page import ProgressPage  # noqa: E402
 
 APP_ID = "dev.nocx.Launcher"
 
@@ -56,6 +57,10 @@ class Launcher(Adw.Application):
             self.on_prereqs_ready,
             root=self.install.root,
             install_missing=self.install.missing,
+        )
+        self.progress_page = ProgressPage(
+            systeminfo.DATA_DIR / "data",
+            lambda: systeminfo.title_id_from_manifest(self.install.exe) or self.install.title_id,
         )
         self.game_row: Adw.ActionRow | None = None
         self.game_error: Gtk.Label | None = None
@@ -137,6 +142,7 @@ class Launcher(Adw.Application):
             ("upscaling", "Upscaling", "zoom-in-symbolic", self.upscaling_page()),
             ("multiplayer", "Multiplayer", "network-workgroup-symbolic", self.multiplayer_page()),
             ("saves", "Saves", "document-save-symbolic", self.saves_page()),
+            ("progress", "Progress", "starred-symbolic", self.progress_page.build()),
             ("requirements", "Requirements", "emblem-default-symbolic", self.prereq_page.build()),
             ("system", "System and Logs", "utilities-terminal-symbolic", self.system_page()),
             ("about", "About", "help-about-symbolic", self.about_page()),
@@ -901,6 +907,13 @@ class Launcher(Adw.Application):
         credits.add(self.info_row("larp", "The layer Dragon is forked from, through Jaxe. GPL-3.0."))
         credits.add(self.info_row("Jaxe, VictoryArch, MiniXS", "Fixes and the Prepare mode taken from their forks, credited in NOTICE."))
         credits.add(self.info_row("sixm", "Online multiplayer, by traidy2222. GPL-3.0, downloaded separately."))
+        credits.add(
+            self.info_row(
+                "Progress page",
+                "The save format and its names come from gta6-hash-database, LeonidaSaveEditor and "
+                "SumoNoir-Achievements. MIT.",
+            )
+        )
         credits.add(self.info_row("Support and feedback", "Archie, awoofer, Copper, piner, sil3nt, and withdrawals."))
         return page
 
